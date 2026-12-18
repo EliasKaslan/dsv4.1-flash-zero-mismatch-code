@@ -1,0 +1,979 @@
+{
+  "baseline": "2570f8ebcd89bc01dbc4f8ca708d4ee0db7bcdb6",
+  "aligned": "e706ffe3eb6084da46c4293ca7be9cbbd6600698",
+  "files": [
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/README.md",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "45ff5697b8146cd7f0dccf9a518493ea217481a3",
+      "published_blob": "151543ea813602885b6d35a1350e75089ea16523"
+    },
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/compose.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "20f66864654a4b5de6902c46e078f34613cc1d07",
+      "published_blob": "20f66864654a4b5de6902c46e078f34613cc1d07"
+    },
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/native_worker.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "274de23680f4c301fba72b079bf006fb1c4f312a",
+      "published_blob": "274de23680f4c301fba72b079bf006fb1c4f312a"
+    },
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/run.sh",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "8a907a33297840b1c46898a8d668fed5a7bfa538",
+      "published_blob": "8a907a33297840b1c46898a8d668fed5a7bfa538"
+    },
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/sources.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "401aa09c17535239872ce5771cf5f8cb51576058",
+      "published_blob": "401aa09c17535239872ce5771cf5f8cb51576058"
+    },
+    {
+      "path": "trees/verl/my_scripts/1127_top32_cp4/timing.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "02036921689756b490a19ba984e19f9e9bc40cac",
+      "published_blob": "02036921689756b490a19ba984e19f9e9bc40cac"
+    },
+    {
+      "path": "trees/verl/tests/utils/debug/test_dsv41_fixed_run.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "05e81e61dda99b1b1b0abcf86cf2b1b065d2da1f",
+      "published_blob": "05e81e61dda99b1b1b0abcf86cf2b1b065d2da1f"
+    },
+    {
+      "path": "trees/verl/tests/utils/debug/test_dsv41_original_images.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "85e3e94f3fc7143f0e9bf027b4c963b768f9d298",
+      "published_blob": "85e3e94f3fc7143f0e9bf027b4c963b768f9d298"
+    },
+    {
+      "path": "trees/verl/tests/utils/debug/test_train_rollout_consistency.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "ec5b5a3f986761d40a2f0a0896b3406cb1df1f3f",
+      "published_blob": "ec5b5a3f986761d40a2f0a0896b3406cb1df1f3f"
+    },
+    {
+      "path": "trees/verl/tests/utils/reward_score/test_countbenchqa_on_cpu.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "7a01bbf5e194867595b89f5a5b4bb253ec8c55ba",
+      "published_blob": "7a01bbf5e194867595b89f5a5b4bb253ec8c55ba"
+    },
+    {
+      "path": "trees/verl/tests/utils/test_dsv41_cp_scores_on_cpu.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "f82befabf73aaa4cd1e469a6f8721f303caecba1",
+      "published_blob": "f82befabf73aaa4cd1e469a6f8721f303caecba1"
+    },
+    {
+      "path": "trees/verl/verl/checkpoint_engine/mooncake_checkpoint_engine.py",
+      "status": "M",
+      "base_blob": "9a484d554dff8ec9568951a621a9bec99208b7b4",
+      "archived_blob": "bed95255cc585253efdb19cb09d624b010a168fd",
+      "published_blob": "bed95255cc585253efdb19cb09d624b010a168fd"
+    },
+    {
+      "path": "trees/verl/verl/experimental/agent_loop/agent_loop.py",
+      "status": "M",
+      "base_blob": "e9771b843da8055b2af338e56e0fc13017e87f1d",
+      "archived_blob": "d3d7974b88f7fcedc5fb4142aa9f1bb448bd3684",
+      "published_blob": "d3d7974b88f7fcedc5fb4142aa9f1bb448bd3684"
+    },
+    {
+      "path": "trees/verl/verl/experimental/agent_loop/single_turn_agent_loop.py",
+      "status": "M",
+      "base_blob": "77205ca13828847a8f113c836b38c875dd4374da",
+      "archived_blob": "52b729a54c3797759c382a7b83296bb021ec6d28",
+      "published_blob": "52b729a54c3797759c382a7b83296bb021ec6d28"
+    },
+    {
+      "path": "trees/verl/verl/experimental/reward_loop/reward_manager/naive.py",
+      "status": "M",
+      "base_blob": "f28ecf378042c1acf34134ebf4c52ced0c45d25c",
+      "archived_blob": "6f1c2c41c94470a40984269fa0cade44a0838cfe",
+      "published_blob": "6f1c2c41c94470a40984269fa0cade44a0838cfe"
+    },
+    {
+      "path": "trees/verl/verl/single_controller/ray/base.py",
+      "status": "M",
+      "base_blob": "cfbc74d4e20a20b5b534b43f19caa91943e40ee4",
+      "archived_blob": "1de2f1fcbeda20285f8ab7faff3525a967eca152",
+      "published_blob": "1de2f1fcbeda20285f8ab7faff3525a967eca152"
+    },
+    {
+      "path": "trees/verl/verl/trainer/config/actor/actor.yaml",
+      "status": "M",
+      "base_blob": "3f3e0dbeb522ccee613935d5d0e7a2f63a6579f1",
+      "archived_blob": "9e16174c74659b6a5860edf9f655d1c5bf2fa5dd",
+      "published_blob": "9e16174c74659b6a5860edf9f655d1c5bf2fa5dd"
+    },
+    {
+      "path": "trees/verl/verl/trainer/config/engine/fsdp.yaml",
+      "status": "M",
+      "base_blob": "df89bfdc4d55c5445ba99d489c985a0c43113c25",
+      "archived_blob": "f791129bbba4c071fff6ffc3d0827b0f441912e6",
+      "published_blob": "f791129bbba4c071fff6ffc3d0827b0f441912e6"
+    },
+    {
+      "path": "trees/verl/verl/trainer/config/rollout/rollout.yaml",
+      "status": "M",
+      "base_blob": "99ca1864931b2c7d8aaa0dd3ae46d0a1b4fdd9ea",
+      "archived_blob": "9b92c4f45273d21207c1f9f05fef8a813135adb2",
+      "published_blob": "9b92c4f45273d21207c1f9f05fef8a813135adb2"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/core_algos.py",
+      "status": "M",
+      "base_blob": "9d08b8461a0f95d25f348c566358360bbfb72ece",
+      "archived_blob": "83b2bccc3a034d4c622ef09c75ee55fe7e4154e0",
+      "published_blob": "83b2bccc3a034d4c622ef09c75ee55fe7e4154e0"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/ray_trainer.py",
+      "status": "M",
+      "base_blob": "9352bcfa4d56bda8e70fc7df183e588a65afb43d",
+      "archived_blob": "c4a7ad04206dc3ed4505d36bc331a0ea715f8aee",
+      "published_blob": "c4a7ad04206dc3ed4505d36bc331a0ea715f8aee"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/rollout_corr_helper.py",
+      "status": "M",
+      "base_blob": "eed6de70d9696fb78753b73e9edfebebba8b6f98",
+      "archived_blob": "5bf2ab39f87656699e601b56ea99d3d5c3bcac5c",
+      "published_blob": "5bf2ab39f87656699e601b56ea99d3d5c3bcac5c"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/v1/agent_loop_tq.py",
+      "status": "M",
+      "base_blob": "05f5604315f5d4902353caaffd0c36cb3129806c",
+      "archived_blob": "6979b316ceac2a58c707efddfc4a578bfa891057",
+      "published_blob": "6979b316ceac2a58c707efddfc4a578bfa891057"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/v1/replay_buffer.py",
+      "status": "M",
+      "base_blob": "422a0d731efac5e008945e39bb343b10a0feca39",
+      "archived_blob": "d973e6a4bd3dfcf37bf23f8d2ae25bff97c48ae4",
+      "published_blob": "d973e6a4bd3dfcf37bf23f8d2ae25bff97c48ae4"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/v1/trainer_base.py",
+      "status": "M",
+      "base_blob": "9ab0907a5718e1d95739732d23e87dc3256bb574",
+      "archived_blob": "f30f994980e2785f17ffcd769ba329eef38ca247",
+      "published_blob": "f30f994980e2785f17ffcd769ba329eef38ca247"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/v1/trainer_colocate_async.py",
+      "status": "M",
+      "base_blob": "400de9f666b3e7031f8ccda79ab314902f94c1ad",
+      "archived_blob": "a4412a5181f2a0211b9843ba9c445bbeb9b16c3d",
+      "published_blob": "a4412a5181f2a0211b9843ba9c445bbeb9b16c3d"
+    },
+    {
+      "path": "trees/verl/verl/trainer/ppo/v1/trainer_sync.py",
+      "status": "M",
+      "base_blob": "f89acbde8d5e00bbec64b41b4a8a6e00ea7b2dff",
+      "archived_blob": "bbec2cf2f2459740503a7458896c427fe0f34f02",
+      "published_blob": "bbec2cf2f2459740503a7458896c427fe0f34f02"
+    },
+    {
+      "path": "trees/verl/verl/utils/config.py",
+      "status": "M",
+      "base_blob": "213d2763a9e169dd1dd5249f438d5b94c97d4e38",
+      "archived_blob": "bedd31875ba89c47e36c80602225ce5fd6b35265",
+      "published_blob": "bedd31875ba89c47e36c80602225ce5fd6b35265"
+    },
+    {
+      "path": "trees/verl/verl/utils/dataset/rl_dataset.py",
+      "status": "M",
+      "base_blob": "aad0655b9d97037cbd7a5ee4d4f45a4bfec0040e",
+      "archived_blob": "621831024467d06201b7f39b81509b1e16ea5be8",
+      "published_blob": "621831024467d06201b7f39b81509b1e16ea5be8"
+    },
+    {
+      "path": "trees/verl/verl/utils/debug/dsv41_async_guard.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "d61cb423a6a10984ff0bd4552451b4475a59bc1a",
+      "published_blob": "d61cb423a6a10984ff0bd4552451b4475a59bc1a"
+    },
+    {
+      "path": "trees/verl/verl/utils/debug/dsv41_fixed_run.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "3dffd32f190295032d80b23142611f84cf3fd05a",
+      "published_blob": "3dffd32f190295032d80b23142611f84cf3fd05a"
+    },
+    {
+      "path": "trees/verl/verl/utils/debug/optimizer_update_audit.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "3113071dabb2c054a492974e2ca151eba2860de7",
+      "published_blob": "3113071dabb2c054a492974e2ca151eba2860de7"
+    },
+    {
+      "path": "trees/verl/verl/utils/debug/train_rollout_consistency.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "d0c4de78385702d66fc1d6b449c36764361e1cb0",
+      "published_blob": "d0c4de78385702d66fc1d6b449c36764361e1cb0"
+    },
+    {
+      "path": "trees/verl/verl/utils/distributed.py",
+      "status": "M",
+      "base_blob": "34707c77ad6a1916a1b1f7287f6f717ff85eed19",
+      "archived_blob": "5dc27ce42e4002b3a7cc5ca8b88ffbd0aa257fbf",
+      "published_blob": "5dc27ce42e4002b3a7cc5ca8b88ffbd0aa257fbf"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_actor_residency.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "8bfda8694e55af5d49fba7bf43e03ebd90c379c3",
+      "published_blob": "8bfda8694e55af5d49fba7bf43e03ebd90c379c3"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_determinism.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "414f35dad957764358e81a4195cd70febcde9422",
+      "published_blob": "414f35dad957764358e81a4195cd70febcde9422"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_logprob.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "e127ae5e96021b7f3db9dea291ee0f9e978682d3",
+      "published_blob": "e127ae5e96021b7f3db9dea291ee0f9e978682d3"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_network.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "5d4f9e8f1ea5565a095cb40852ced741b44ff9ce",
+      "published_blob": "5d4f9e8f1ea5565a095cb40852ced741b44ff9ce"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_ref_residency.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "3679c30c52824ac59a44d606288bf15739fbf47b",
+      "published_blob": "3679c30c52824ac59a44d606288bf15739fbf47b"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_shard_groups.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "06dbf516ad69ca22980a07bd52790fa95299fada",
+      "published_blob": "06dbf516ad69ca22980a07bd52790fa95299fada"
+    },
+    {
+      "path": "trees/verl/verl/utils/dsv41_sync_cleanup.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "e588748b695c288eaef5c58f7c7e9a35bc179fa7",
+      "published_blob": "e588748b695c288eaef5c58f7c7e9a35bc179fa7"
+    },
+    {
+      "path": "trees/verl/verl/utils/metric/utils.py",
+      "status": "M",
+      "base_blob": "2efd44d183cf0397a325236da8703193e9735eb4",
+      "archived_blob": "b629d9f883d04b6e72fa43364838a72fdd0993e0",
+      "published_blob": "b629d9f883d04b6e72fa43364838a72fdd0993e0"
+    },
+    {
+      "path": "trees/verl/verl/utils/profiler/config.py",
+      "status": "M",
+      "base_blob": "569bb635c218fe4a82a5c2996d1edea967a35deb",
+      "archived_blob": "6f743e5604992ed2b4fd98d0966bdd8ec2551b90",
+      "published_blob": "6f743e5604992ed2b4fd98d0966bdd8ec2551b90"
+    },
+    {
+      "path": "trees/verl/verl/utils/profiler/npu_target.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "8a842e9555f8210d0dcdfa3ae57ecf4e871f5019",
+      "published_blob": "8a842e9555f8210d0dcdfa3ae57ecf4e871f5019"
+    },
+    {
+      "path": "trees/verl/verl/utils/profiler/profile.py",
+      "status": "M",
+      "base_blob": "a76e5be1900050ae5fe4e98d3b22da666a002520",
+      "archived_blob": "e7eade8886f9de232fe6a0a2f8300eb6511eadfa",
+      "published_blob": "e7eade8886f9de232fe6a0a2f8300eb6511eadfa"
+    },
+    {
+      "path": "trees/verl/verl/utils/reward_score/countbenchqa.py",
+      "status": "M",
+      "base_blob": "cb93448e244a507961850b474e2ca7db0624abe9",
+      "archived_blob": "61f812e8d8a705c3e09197b334b0182362519a2e",
+      "published_blob": "61f812e8d8a705c3e09197b334b0182362519a2e"
+    },
+    {
+      "path": "trees/verl/verl/utils/tokenizer/deepseek_v41_vl.py",
+      "status": "M",
+      "base_blob": "cd43a81c9845ba78763e253f64f725c6ff903ea2",
+      "archived_blob": "530e293644846074fb3829f5306b496cac7e7532",
+      "published_blob": "530e293644846074fb3829f5306b496cac7e7532"
+    },
+    {
+      "path": "trees/verl/verl/utils/torch_functional.py",
+      "status": "M",
+      "base_blob": "490ffc1baf246a452faad82ac3f00f448303ba81",
+      "archived_blob": "d8eda038f1533679da9bc358410e41e2430e0c0d",
+      "published_blob": "d8eda038f1533679da9bc358410e41e2430e0c0d"
+    },
+    {
+      "path": "trees/verl/verl/utils/vllm/npu_expert_layout.py",
+      "status": "M",
+      "base_blob": "5a99bef4904cd8d4e2342bc64d16708f23a52c75",
+      "archived_blob": "5a22a938452ce08bbb11d31e1f052479ab006c76",
+      "published_blob": "5a22a938452ce08bbb11d31e1f052479ab006c76"
+    },
+    {
+      "path": "trees/verl/verl/workers/config/actor.py",
+      "status": "M",
+      "base_blob": "5ca39ca5f18b65357b27f04573b53bfdf3f5f494",
+      "archived_blob": "2c0dde4f323a1fc5affff11b5ba0c3baf0c671ac",
+      "published_blob": "2c0dde4f323a1fc5affff11b5ba0c3baf0c671ac"
+    },
+    {
+      "path": "trees/verl/verl/workers/config/engine.py",
+      "status": "M",
+      "base_blob": "34a622ac02b498754e70ef83fb2467b80ea74901",
+      "archived_blob": "8bcd4a3979c53f3b43095b6131c5b195b3014c88",
+      "published_blob": "8bcd4a3979c53f3b43095b6131c5b195b3014c88"
+    },
+    {
+      "path": "trees/verl/verl/workers/config/rollout.py",
+      "status": "M",
+      "base_blob": "fa8441c77a74e84c99a157027bfc8e22d5d89667",
+      "archived_blob": "dc5f434fdd19a42d1306697cea41781e0d84da81",
+      "published_blob": "dc5f434fdd19a42d1306697cea41781e0d84da81"
+    },
+    {
+      "path": "trees/verl/verl/workers/engine/fsdp/fsdp_turbo_dsv41_impl.py",
+      "status": "M",
+      "base_blob": "d22b43a48f612d050d64b773e342c2bc67902176",
+      "archived_blob": "449bc0b518b59d26291a31588bdf700aa5864130",
+      "published_blob": "449bc0b518b59d26291a31588bdf700aa5864130"
+    },
+    {
+      "path": "trees/verl/verl/workers/engine_workers.py",
+      "status": "M",
+      "base_blob": "b55d4ce637e4654f01e5956a0934e90116d909f9",
+      "archived_blob": "1f85e2378c8058256bf028821d598e3af0eb42d6",
+      "published_blob": "1f85e2378c8058256bf028821d598e3af0eb42d6"
+    },
+    {
+      "path": "trees/verl/verl/workers/reward_manager/naive.py",
+      "status": "M",
+      "base_blob": "81e692246db53b8db6a4ee275c36cf16d591fcfc",
+      "archived_blob": "d79af57eac46cc6d0040308db6485c333901496a",
+      "published_blob": "d79af57eac46cc6d0040308db6485c333901496a"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/llm_server.py",
+      "status": "M",
+      "base_blob": "5b677b6225c603f689cf7299c9b1ef414699ac61",
+      "archived_blob": "ea5f58b12107ccbd6b2388db345c1d330d180820",
+      "published_blob": "ea5f58b12107ccbd6b2388db345c1d330d180820"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/replica.py",
+      "status": "M",
+      "base_blob": "22bb8667c11184904ecbb952a6929c7acd55bc72",
+      "archived_blob": "38590eff55f3bf477d5e2b2893521325b1346513",
+      "published_blob": "38590eff55f3bf477d5e2b2893521325b1346513"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/dsv41_weight_precision_audit.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "2e8e42d7d5b9360e8e47fe92337e2252c7683451",
+      "published_blob": "2e8e42d7d5b9360e8e47fe92337e2252c7683451"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/dsv41_worker.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "39880de0669c02797a32d87c90535969dc85ceb2",
+      "published_blob": "39880de0669c02797a32d87c90535969dc85ceb2"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/reload_index.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "dbf063c8424dbbe5d9d92801a4fb79cd070a15b3",
+      "published_blob": "dbf063c8424dbbe5d9d92801a4fb79cd070a15b3"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/utils.py",
+      "status": "M",
+      "base_blob": "4d2720024412b67e1971b6917894433845b54ab2",
+      "archived_blob": "6f5be63630bd9adab9169099d1207b14613b8f91",
+      "published_blob": "6f5be63630bd9adab9169099d1207b14613b8f91"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/vllm_async_server.py",
+      "status": "M",
+      "base_blob": "f9b94c3de8de2e8873af8f9d99c9b2d2ee95ed95",
+      "archived_blob": "61d8600afc6122cf015f8ab5dd4cfccbf1341d70",
+      "published_blob": "61d8600afc6122cf015f8ab5dd4cfccbf1341d70"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/vllm_rollout.py",
+      "status": "M",
+      "base_blob": "79a08d5d43313fed4400592ad7f639173cbadc90",
+      "archived_blob": "5d1655abb4a20c9618e46eb9674a081e6c38f4dd",
+      "published_blob": "5d1655abb4a20c9618e46eb9674a081e6c38f4dd"
+    },
+    {
+      "path": "trees/verl/verl/workers/rollout/vllm_rollout/weight_update_utils.py",
+      "status": "M",
+      "base_blob": "463a39c05a17a540f9f6fb0c0b4250d6cfbb6bb7",
+      "archived_blob": "bbdecba00b4d61f102a298bf417f7e188f6f9c0b",
+      "published_blob": "bbdecba00b4d61f102a298bf417f7e188f6f9c0b"
+    },
+    {
+      "path": "trees/verl/verl/workers/utils/losses.py",
+      "status": "M",
+      "base_blob": "ebaa4e4d8b759db980f62bf96f83be305f54847e",
+      "archived_blob": "6b87d0a1e12a405084741dc32797a12514b762f6",
+      "published_blob": "6b87d0a1e12a405084741dc32797a12514b762f6"
+    },
+    {
+      "path": "trees/FSDPTurbo/docs/zh/_menu.md",
+      "status": "M",
+      "base_blob": "a4aa621aa23e9be7239004c39cbcf13d29586e33",
+      "archived_blob": "51395b44be01414825c84be403f323b528692d99",
+      "published_blob": "51395b44be01414825c84be403f323b528692d99"
+    },
+    {
+      "path": "trees/FSDPTurbo/docs/zh/features/dsv41_bsnd_rl.md",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "ecdc602a08698c30f640065c757cc281a6ff4462",
+      "published_blob": "ecdc602a08698c30f640065c757cc281a6ff4462"
+    },
+    {
+      "path": "trees/FSDPTurbo/docs/zh/features/environment_variable.md",
+      "status": "M",
+      "base_blob": "cfadd68d78da5e86006edbe95faaf58dd47249cc",
+      "archived_blob": "9ae04f33eb9864237a264e549ced8dd728398ef7",
+      "published_blob": "9ae04f33eb9864237a264e549ced8dd728398ef7"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/distributed/expert_parallel/dispatcher.py",
+      "status": "M",
+      "base_blob": "fe12cdf5c6a7e788e55af4ccfc64676e1ab96262",
+      "archived_blob": "03a0589a7c4ff1c04fb2614a2c8e434805b7023a",
+      "published_blob": "03a0589a7c4ff1c04fb2614a2c8e434805b7023a"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/distributed/expert_parallel/dispatcher_chunkmoe.py",
+      "status": "M",
+      "base_blob": "aff825d6d7c16be6595df7aaef0a7878eec1ef70",
+      "archived_blob": "998991a7819751665d8533e37aaa1674acf0b4bf",
+      "published_blob": "998991a7819751665d8533e37aaa1674acf0b4bf"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/distributed/fine_grained_fully_shard/param_group.py",
+      "status": "M",
+      "base_blob": "7baf65959a05a3ed1389b9c1d4eff58581b19003",
+      "archived_blob": "8fe997760ed65c5a52518c4f53bc206d428924e2",
+      "published_blob": "8fe997760ed65c5a52518c4f53bc206d428924e2"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/distributed/fine_grained_fully_shard/state.py",
+      "status": "M",
+      "base_blob": "30b641abd8c3de70be3a6a2d8fdba7df10984d34",
+      "archived_blob": "88324f2acbfac0b19530c3d23cb8b722f1f5790b",
+      "published_blob": "88324f2acbfac0b19530c3d23cb8b722f1f5790b"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/distributed/fully_shard_parallel/fully_shard_parallel.py",
+      "status": "M",
+      "base_blob": "72eb352236b34f64ec5e67a8240203da2740732c",
+      "archived_blob": "728629775c1c6b7584de314fbb93da20b07069c2",
+      "published_blob": "728629775c1c6b7584de314fbb93da20b07069c2"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/memory/chunk_loss/chunked_logprob.py",
+      "status": "M",
+      "base_blob": "3c8322d9499162bca8ce6d96feab2e602c07fdbb",
+      "archived_blob": "170996f50bcf07a92ae78385ce0b174fc9e8eeb3",
+      "published_blob": "170996f50bcf07a92ae78385ce0b174fc9e8eeb3"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/adapter.py",
+      "status": "M",
+      "base_blob": "23b5439d3d5c0e27a8b2790223ed2b57f04621b0",
+      "archived_blob": "0725ad23d7bb68969f506ac599b6f455faccbdc2",
+      "published_blob": "0725ad23d7bb68969f506ac599b6f455faccbdc2"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/context_parallel.py",
+      "status": "M",
+      "base_blob": "1810ddb0f6fd57fdb1d1a717d380ee4839c28708",
+      "archived_blob": "ea13f0e41ee9da573e950ad89a310a954fe33ed1",
+      "published_blob": "ea13f0e41ee9da573e950ad89a310a954fe33ed1"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/experts.py",
+      "status": "M",
+      "base_blob": "566e05f66a2114cf68f61333c80086387543ac5d",
+      "archived_blob": "787d3ebac74c8b5babb89287aefefec0dbdd1e0e",
+      "published_blob": "787d3ebac74c8b5babb89287aefefec0dbdd1e0e"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/layers.py",
+      "status": "M",
+      "base_blob": "82f65329980f15912827b0a51eb3932835522ba4",
+      "archived_blob": "e6f1621f614d8c5df6f0a0b0136f4daac04c2a04",
+      "published_blob": "e6f1621f614d8c5df6f0a0b0136f4daac04c2a04"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/model.py",
+      "status": "M",
+      "base_blob": "f2db7c68346f2ddb27bddde74660832e4bbe1f45",
+      "archived_blob": "bd48c660d97b8e344ca4d352af777dfb6d426244",
+      "published_blob": "bd48c660d97b8e344ca4d352af777dfb6d426244"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/model_args.py",
+      "status": "M",
+      "base_blob": "f44cd56c6858b563666c28cc5a8256eb823e4ebe",
+      "archived_blob": "5bb7143103e5174ecb299d34cbdd9ea1d55fce59",
+      "published_blob": "5bb7143103e5174ecb299d34cbdd9ea1d55fce59"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/models/deepseek/deepseek_v41/runtime.py",
+      "status": "M",
+      "base_blob": "c1637d4a5cad145ea0b63e3e2661f54e4add81bc",
+      "archived_blob": "3b0f476e02e651aaa3d803c3838ea3ab283ccaf7",
+      "published_blob": "3b0f476e02e651aaa3d803c3838ea3ab283ccaf7"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/ops/mhc/mhc_ascendc.py",
+      "status": "M",
+      "base_blob": "c0ce02ea7fd2f2fe44cf4ac5fd267d8deb54a1df",
+      "archived_blob": "51f2de605644b01f090e9011dbde9052912a6bec",
+      "published_blob": "51f2de605644b01f090e9011dbde9052912a6bec"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/ops/npu/sparse_attention.py",
+      "status": "M",
+      "base_blob": "afd83e469002921e4397524e5ee0ce1f2c32554c",
+      "archived_blob": "dda72f83b339a324cde1f07c5de44e5692649381",
+      "published_blob": "dda72f83b339a324cde1f07c5de44e5692649381"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/ops/npu/vision_flash_attention.py",
+      "status": "M",
+      "base_blob": "0595ea30fd9e57c4ebec50784ef2b6fc6338959d",
+      "archived_blob": "5831aec701d9a403b12f6769674874a16d52586f",
+      "published_blob": "5831aec701d9a403b12f6769674874a16d52586f"
+    },
+    {
+      "path": "trees/FSDPTurbo/fsdp_turbo/utils/env.py",
+      "status": "M",
+      "base_blob": "1469f27578f60b321cd0e05bcaa2c7769af0d97e",
+      "archived_blob": "d46900f05da868a28ef5e42f55ae6a77e0d78018",
+      "published_blob": "d46900f05da868a28ef5e42f55ae6a77e0d78018"
+    },
+    {
+      "path": "trees/FSDPTurbo/tests/unit_tests/distributed/expert_parallel/test_dispatcher_empty_shard.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "99243c7f9d134b3705bb75a578d4e23eec379ce3",
+      "published_blob": "99243c7f9d134b3705bb75a578d4e23eec379ce3"
+    },
+    {
+      "path": "trees/FSDPTurbo/tests/unit_tests/test_dsv41_bsnd_cp_indices.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "aa6369c52421ec41594cb19ddcc9474a22520508",
+      "published_blob": "aa6369c52421ec41594cb19ddcc9474a22520508"
+    },
+    {
+      "path": "trees/FSDPTurbo/tests/unit_tests/test_dsv41_output_pytree.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "a0dcda85253783995ee89750f1d464140e32bc67",
+      "published_blob": "a0dcda85253783995ee89750f1d464140e32bc67"
+    },
+    {
+      "path": "trees/FSDPTurbo/tests/unit_tests/test_vision_bi_reference.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "f671c2c2c00a916eaf6846d09238f08f2e8458a3",
+      "published_blob": "f671c2c2c00a916eaf6846d09238f08f2e8458a3"
+    },
+    {
+      "path": "trees/vllm-ascend/docs/source/tutorials/models/DeepSeek-V4.1-Flash.md",
+      "status": "M",
+      "base_blob": "89775cecddc61dac2f8fd2bbb9ed4334d2ba021f",
+      "archived_blob": "9fca19e7f2e287b0d705893f8ff63d2a6c002d28",
+      "published_blob": "9fca19e7f2e287b0d705893f8ff63d2a6c002d28"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/device_allocator/test_camem.py",
+      "status": "M",
+      "base_blob": "dc2edecf9cf98b71d46b259c4d69b7bd4bfbfdd7",
+      "archived_blob": "260d6ec1a3eceed46dc882fafa4d790e3edd90ac",
+      "published_blob": "260d6ec1a3eceed46dc882fafa4d790e3edd90ac"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/models/test_deepseek_v41_cache.py",
+      "status": "M",
+      "base_blob": "638e67395e0b4d418aa7e49f95e6d1b697aff1d1",
+      "archived_blob": "07d74d753d320c6ea3cd78742e44197aaee6c452",
+      "published_blob": "07d74d753d320c6ea3cd78742e44197aaee6c452"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/models/test_deepseek_v41_vision.py",
+      "status": "M",
+      "base_blob": "7a38456d394e140ee1a7111362cec1f307c24c8d",
+      "archived_blob": "0bdfa6109456390188d5d236fff78d1530492060",
+      "published_blob": "0bdfa6109456390188d5d236fff78d1530492060"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/models/test_engram.py",
+      "status": "M",
+      "base_blob": "2c463dd0c4ebf50f1f9e018b7a8c62ff53fc5130",
+      "archived_blob": "ff09f2931ed4535a5f7f9e1c9db42c87bf191c1c",
+      "published_blob": "ff09f2931ed4535a5f7f9e1c9db42c87bf191c1c"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/ops/test_dsv41_training_indexer.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "b9aa3b7b02b9f953b06995bbaa0d2db5db3215ff",
+      "published_blob": "b9aa3b7b02b9f953b06995bbaa0d2db5db3215ff"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/ops/test_fused_moe.py",
+      "status": "M",
+      "base_blob": "27995a0db9b4861944440e92a77b1f831d7e818c",
+      "archived_blob": "fafb58296da7f7d0add23d7e487c87731e46967f",
+      "published_blob": "fafb58296da7f7d0add23d7e487c87731e46967f"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/ops/test_prepare_finalize.py",
+      "status": "M",
+      "base_blob": "a1d350ac08f1f2be570471f380948d85153688f4",
+      "archived_blob": "c19d40d7d6acaa9ff3cf293f7949d8169f66f8e5",
+      "published_blob": "c19d40d7d6acaa9ff3cf293f7949d8169f66f8e5"
+    },
+    {
+      "path": "trees/vllm-ascend/tests/ut/worker/v2/test_kv_block_zeroer.py",
+      "status": "M",
+      "base_blob": "3252fd7e056c57a50650802b9a5835a537d641db",
+      "archived_blob": "4642ffc599ad815ea3bdfee596ab9b3d3a7ddb58",
+      "published_blob": "4642ffc599ad815ea3bdfee596ab9b3d3a7ddb58"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ascend_forward_context.py",
+      "status": "M",
+      "base_blob": "84dc3ad9791b34f9e1be1f3bfd2dfbd9f3c1bb4a",
+      "archived_blob": "dad6b9059d8ca3f4e89b4c55445a4bbca2482f0d",
+      "published_blob": "dad6b9059d8ca3f4e89b4c55445a4bbca2482f0d"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/attention/dsa_v41.py",
+      "status": "M",
+      "base_blob": "7e7268803be541f00a9c31c265741db7b43cc7f5",
+      "archived_blob": "9b6b4b4e4b6f0f77b8069a1544b64dc3cbb97de5",
+      "published_blob": "9b6b4b4e4b6f0f77b8069a1544b64dc3cbb97de5"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/attention/sparse_flash_mla.py",
+      "status": "M",
+      "base_blob": "da13d82fcd23bc37cc7165f4f1231e975c39cfc6",
+      "archived_blob": "a383b492a3d739328a6d5904f4f15f35b983dfde",
+      "published_blob": "a383b492a3d739328a6d5904f4f15f35b983dfde"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/batch_invariant.py",
+      "status": "M",
+      "base_blob": "c5bddf52c199028d5d3096c9f9db40932860e652",
+      "archived_blob": "2aa92b2ea6dc2daa6588c2353f21cd9006a4efb5",
+      "published_blob": "2aa92b2ea6dc2daa6588c2353f21cd9006a4efb5"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/device/device_op.py",
+      "status": "M",
+      "base_blob": "95471f8c3510fa4d591812c4640a933e4070f69a",
+      "archived_blob": "aed70127d6dffd4b4129ba86723ba43633c2f0c5",
+      "published_blob": "aed70127d6dffd4b4129ba86723ba43633c2f0c5"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/device_allocator/camem.py",
+      "status": "M",
+      "base_blob": "b4e31d8f16a2301b74e154a352e6256166eb3c5a",
+      "archived_blob": "1f3294fe3a7f3e7e1f254e11a83674b21b791520",
+      "published_blob": "1f3294fe3a7f3e7e1f254e11a83674b21b791520"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/envs.py",
+      "status": "M",
+      "base_blob": "ef496f301baa88210861cc5fada617529018e6f1",
+      "archived_blob": "57cd902be5416a8180484b15c450818efe815112",
+      "published_blob": "57cd902be5416a8180484b15c450818efe815112"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/cache_config.py",
+      "status": "M",
+      "base_blob": "23332b0b6b3f56911e3f7e6a4c16b34934db99a4",
+      "archived_blob": "70d18844599f4aa7d89262b3ec62463bb2b6e864",
+      "published_blob": "70d18844599f4aa7d89262b3ec62463bb2b6e864"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/decoder_replay_layers.py",
+      "status": "M",
+      "base_blob": "e7c1dc41308f1591a933d7460b92a5acac4ba71b",
+      "archived_blob": "dc9d238c19e29058ed85b648b198453637d23b35",
+      "published_blob": "dc9d238c19e29058ed85b648b198453637d23b35"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/engram/common.py",
+      "status": "M",
+      "base_blob": "e89b23d0923c5b3f48d47b300a1a17ce7da3a316",
+      "archived_blob": "56222e6b9d3c34ecb5e757cb7b3fe49a82276dc2",
+      "published_blob": "56222e6b9d3c34ecb5e757cb7b3fe49a82276dc2"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/engram/layer.py",
+      "status": "M",
+      "base_blob": "1d8acdf4c77bc426f829502c6b403920309ed7ef",
+      "archived_blob": "c9c4f3304f1b6cf58fbdc252fa539992427be7dd",
+      "published_blob": "c9c4f3304f1b6cf58fbdc252fa539992427be7dd"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/indexer.py",
+      "status": "M",
+      "base_blob": "3f272c1345cbc3b58a96ef2ae4ceb344ec74d266",
+      "archived_blob": "d88f7a7ab1e02dae3e3eb2cc7f65ad9945986893",
+      "published_blob": "d88f7a7ab1e02dae3e3eb2cc7f65ad9945986893"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/model.py",
+      "status": "M",
+      "base_blob": "7b8b2609b5ed53c981adf461dcb5f9c162a3d969",
+      "archived_blob": "707feb3a24dddbad0501dc3142dd4c159e33e99d",
+      "published_blob": "707feb3a24dddbad0501dc3142dd4c159e33e99d"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/vision.py",
+      "status": "M",
+      "base_blob": "3275376814b63c317fed8a466cd897322210c1f6",
+      "archived_blob": "68b643a253931e241a962f5321ee49d8382985df",
+      "published_blob": "68b643a253931e241a962f5321ee49d8382985df"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/models/deepseek_v41/vl_model.py",
+      "status": "M",
+      "base_blob": "ade0a8d099a6e7c47f1c8c4edcf65302f5b3a8a2",
+      "archived_blob": "e8374d9827195e9d2597ac4ea8f5b6b93c1236e3",
+      "published_blob": "e8374d9827195e9d2597ac4ea8f5b6b93c1236e3"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/activation.py",
+      "status": "M",
+      "base_blob": "9d8a23a5fa68d8ece9ba0a8f6b20e5eebe4df525",
+      "archived_blob": "fafb0502ab4168ccbd36f37d9da3a849306f16e4",
+      "published_blob": "fafb0502ab4168ccbd36f37d9da3a849306f16e4"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/batch_invariant_hc.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "d7443fa604657efaf37e7e40387f8f14c0b2f7e3",
+      "published_blob": "d7443fa604657efaf37e7e40387f8f14c0b2f7e3"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/dsv41_cache_store.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "36c1d909c7a12a25d6f1fbbf5dd2d74a21fc0e92",
+      "published_blob": "36c1d909c7a12a25d6f1fbbf5dd2d74a21fc0e92"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/dsv41_graph_moe.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "6d06b3a3d0837de371455cadf0afad78dc69ee38",
+      "published_blob": "6d06b3a3d0837de371455cadf0afad78dc69ee38"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/dsv41_training_indexer.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "8e274ea53bf78e1840a48c102e867648464a94a3",
+      "published_blob": "8e274ea53bf78e1840a48c102e867648464a94a3"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/dataclass/token_dispatcher.py",
+      "status": "M",
+      "base_blob": "4b6f9ed06825f700766d553b4c215905276351ee",
+      "archived_blob": "50c25def95f678949139fdfc10b51cb4ef011941",
+      "published_blob": "50c25def95f678949139fdfc10b51cb4ef011941"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/fused_moe.py",
+      "status": "M",
+      "base_blob": "13dbf44f94ebf283a1ac808a85aa80aa9dbbce71",
+      "archived_blob": "6a1a8e1564ffdfff82bdb61d0ac3b0cbec408318",
+      "published_blob": "6a1a8e1564ffdfff82bdb61d0ac3b0cbec408318"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/moe_mlp.py",
+      "status": "M",
+      "base_blob": "19b4f57fe3fc75d348e633ee3ea79c6012c93225",
+      "archived_blob": "fa90df8a7e59a9e01eb2b3b74025e5d89c458cfa",
+      "published_blob": "fa90df8a7e59a9e01eb2b3b74025e5d89c458cfa"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/nz_reload.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "a55374c3afe1a26c74f0b907772484e7cc2e40ff",
+      "published_blob": "a55374c3afe1a26c74f0b907772484e7cc2e40ff"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/prepare_finalize.py",
+      "status": "M",
+      "base_blob": "f654befd59f45886e7fe08255f4c1351d394f78d",
+      "archived_blob": "08ad9f81e0315a13449d51a54680e8e9ffc266a0",
+      "published_blob": "08ad9f81e0315a13449d51a54680e8e9ffc266a0"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/route_overlap.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "a380c392a176aa49b5472e26b62aafac19ce25f1",
+      "published_blob": "a380c392a176aa49b5472e26b62aafac19ce25f1"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/routed_experts.py",
+      "status": "M",
+      "base_blob": "312554f5caaab7bbab8298e86f53ba07c366e1aa",
+      "archived_blob": "f98dc575457534dcfb8c16a9f13d5335b3a2d13a",
+      "published_blob": "f98dc575457534dcfb8c16a9f13d5335b3a2d13a"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/router/fused_topk_router.py",
+      "status": "M",
+      "base_blob": "a90cfafa9810d4af8637f48bc849bd8fa08dd924",
+      "archived_blob": "c0f61c40408ca183ddcea645ba06eae7564468f8",
+      "published_blob": "c0f61c40408ca183ddcea645ba06eae7564468f8"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/router/router_factory.py",
+      "status": "M",
+      "base_blob": "37342a0e54ebea9cf6bca9811333f011dd29383a",
+      "archived_blob": "149599aabdc6a6c7b594979a1ab3697251a19336",
+      "published_blob": "149599aabdc6a6c7b594979a1ab3697251a19336"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/shared_dispatch.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "aaf249bf2280bbc47076af0cf4924ef7e9d76445",
+      "published_blob": "aaf249bf2280bbc47076af0cf4924ef7e9d76445"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/fused_moe/token_dispatcher.py",
+      "status": "M",
+      "base_blob": "22fc9633b02ce6a8e9421009f727d4e27766f271",
+      "archived_blob": "f3708c6f66466eca1dbe8e15f424edf267fd44f3",
+      "published_blob": "f3708c6f66466eca1dbe8e15f424edf267fd44f3"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/rope_dsv4.py",
+      "status": "M",
+      "base_blob": "fc213ad5d26706338cfb449c9e0dbe5bb7c6a839",
+      "archived_blob": "fba65c4ddb7aa05a66e0b7e75726b79d3933e7f2",
+      "published_blob": "fba65c4ddb7aa05a66e0b7e75726b79d3933e7f2"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_bf16_slots.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "8dcb437094d9404964d4786cc960b1ded8674a80",
+      "published_blob": "8dcb437094d9404964d4786cc960b1ded8674a80"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_decode_index_dot.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "31e77a6723844c186791fedc5348f98540a099c3",
+      "published_blob": "31e77a6723844c186791fedc5348f98540a099c3"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_index_key_read.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "fd660ffbf64ecb986467cafe047411246c6a1ecb",
+      "published_blob": "fd660ffbf64ecb986467cafe047411246c6a1ecb"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_route_tiles.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "9f8fb6f6f36ec4e501f27171a5cea9e77ef18d50",
+      "published_blob": "9f8fb6f6f36ec4e501f27171a5cea9e77ef18d50"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_small_moe.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "44016086a1fe1ce275e7132a4de648cb93526f2f",
+      "published_blob": "44016086a1fe1ce275e7132a4de648cb93526f2f"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/ops/triton/dsv41_training_rope.py",
+      "status": "A",
+      "base_blob": null,
+      "archived_blob": "bc99bca93aea1289b4dd50651f55075dcdceffb7",
+      "published_blob": "bc99bca93aea1289b4dd50651f55075dcdceffb7"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/patch/platform/patch_fused_moe.py",
+      "status": "M",
+      "base_blob": "70365bca7aed21de492c94fa9f7824b69869f60f",
+      "archived_blob": "ed4b83aa3970a21ac0e1f8c312ca4a32c2d2ebc2",
+      "published_blob": "ed4b83aa3970a21ac0e1f8c312ca4a32c2d2ebc2"
+    },
+    {
+      "path": "trees/vllm-ascend/vllm_ascend/worker/v2/utils.py",
+      "status": "M",
+      "base_blob": "c6100b7ac289d0f947ae89c780297268a3e4de8a",
+      "archived_blob": "42ccb13589e3f52f6270357ac28fc0a2e3ce61e6",
+      "published_blob": "42ccb13589e3f52f6270357ac28fc0a2e3ce61e6"
+    },
+    {
+      "path": "trees/vllm/vllm/model_executor/layers/fused_moe/routed_experts.py",
+      "status": "M",
+      "base_blob": "ae5829a311d92c326d59aee4de745b85e757d24a",
+      "archived_blob": "aab3f60f76033196522ffdf18e812825ab350031",
+      "published_blob": "aab3f60f76033196522ffdf18e812825ab350031"
+    }
+  ]
+}

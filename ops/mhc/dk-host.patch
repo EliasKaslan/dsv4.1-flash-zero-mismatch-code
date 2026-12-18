@@ -1,0 +1,29 @@
+--- a/mhc_pre_sinkhorn_premix_tiling_arch35.cpp
++++ b/mhc_pre_sinkhorn_premix_tiling_arch35.cpp
+@@ -424,7 +424,7 @@
+ 
+     const int64_t hcMultAlign = RoundUp(hcMult_, BLOCK_SIZE / sizeof(float));
+     // Use half of kL1Size so kUbSize stays below 256 when m reaches its maximum of 256.
+-    const int64_t kUbSize = (bs_ == 24 && d_ == 5120 && hcMult_ == 4 && needGrad_ && context_->GetDeterministicLevel() == BATCH_CONSISTENCY_LEVEL && aicCoreNum_ >= 12) ? 64 : tilingData_.get_kL1Size() / DOUBLE_BUFFER;
++    const int64_t kUbSize = (bs_ == 24 && d_ == 5120 && hcMult_ == 4 && (needGrad_ || hasPremix_) && context_->GetDeterministicLevel() == BATCH_CONSISTENCY_LEVEL && aicCoreNum_ >= 12) ? 64 : tilingData_.get_kL1Size() / DOUBLE_BUFFER;
+     const int64_t mUbSize = CeilDiv(tilingData_.get_mL1Size(), 2);
+     const int64_t bufferPool0Size = static_cast<int64_t>(ubSize_);
+     const int64_t bufferPool1Size =
+@@ -540,7 +540,7 @@
+ 
+     // Decode only. Split independent rows across Cube/Vector pairs.
+     // Keep the deterministic K partition, K tile size and arithmetic intact.
+-    if (deterministicLevel == BATCH_CONSISTENCY_LEVEL && needGrad_ &&
++    if (deterministicLevel == BATCH_CONSISTENCY_LEVEL && (needGrad_ || hasPremix_) &&
+         bs_ == 24 && d_ == 5120 && hcMult_ == 4 && aicCoreNum_ >= 12) {
+         mDimNum = 12;
+         singleCoreM = 2;
+@@ -569,7 +569,7 @@
+     uint64_t mSizeForKL1 = (deterministicLevel == BATCH_CONSISTENCY_LEVEL) ? M_L1_MAX_SIZE : tilingData_.get_mL1Size();
+     tilingData_.set_kL1Size(std::min(A_L1_SIZE / mSizeForKL1, static_cast<uint64_t>(K_L1_MAX_SIZE)) / 128 * 128);
+ 
+-    if (bs_ == 24 && d_ == 5120 && hcMult_ == 4 && needGrad_ &&
++    if (bs_ == 24 && d_ == 5120 && hcMult_ == 4 && (needGrad_ || hasPremix_) &&
+         deterministicLevel == BATCH_CONSISTENCY_LEVEL && aicCoreNum_ >= 12) {
+         tilingData_.set_kL1Size(1024);
+     }

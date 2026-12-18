@@ -1,0 +1,40 @@
+{
+  "steps": [
+    {
+      "step": 1,
+      "trajectories": 96,
+      "tokens": 196608,
+      "bit_mismatches": 0,
+      "changed_optimizer_samples": 47666
+    },
+    {
+      "step": 2,
+      "trajectories": 96,
+      "tokens": 196608,
+      "bit_mismatches": 0,
+      "changed_optimizer_samples": 45049
+    },
+    {
+      "step": 3,
+      "trajectories": 96,
+      "tokens": 196608,
+      "bit_mismatches": 0,
+      "changed_optimizer_samples": 43929
+    },
+    {
+      "step": 4,
+      "trajectories": 96,
+      "tokens": 196608,
+      "bit_mismatches": 0,
+      "changed_optimizer_samples": 43285
+    }
+  ],
+  "total_generated_tokens": 786432,
+  "bit_mismatches": 0,
+  "versions": {
+    "mode": "sync",
+    "warmup_batches": 0,
+    "max_policy_lag": 0,
+    "trajectories": 384
+  }
+}

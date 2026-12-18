@@ -1,0 +1,1 @@
+{"run": "jobs/dq01/run", "trajectories": 384, "finite_bitwise_equal_tokens": 786432, "changed_sample_hashes": [222, 220, 221, 220], "negative_controls_passed": 3}

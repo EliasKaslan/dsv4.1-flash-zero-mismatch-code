@@ -1,0 +1,32 @@
+{
+  "verl": {
+    "baseline": "2de2066d74b892335e68410a669f64d28a1a2c6f",
+    "previous": "bd31f36ba5d3dbb3f4a08cc3dedd635fb13637dc",
+    "aligned": "8d8f1e3d8080cd72005ea6d948b12304a783cb4f",
+    "tree": "b1c3e9dce834ddd5d8995dcc17158057b613b9f1",
+    "baseline_tree": "60765cb129614b59169c4015f79a661130f619d7",
+    "async_parent": "cec478e39b3730979ffae00769010df26c389fd2",
+    "async_candidate": "3dc67febe116401eaf26ea713f07b8505f5ab4f1"
+  },
+  "FSDPTurbo": {
+    "baseline": "cf30b14dc52c6bc7f30cc7d883fe4e6dccac23e1",
+    "previous": "0eee77ab28bb8bf088dede4fd25a3d25015c1a16",
+    "aligned": "6ea0ab9c0a80d8cce7f48c5b5ad7f1fed46bd030",
+    "tree": "5175a571a6975916b09f98afcbea2a26b24c51f6",
+    "baseline_tree": "dbe916fbb3c02d01926dab42f58890e09b09474e"
+  },
+  "vllm-ascend": {
+    "baseline": "16c3159dd375721a94d293d5ef8c82302daad8f3",
+    "previous": "8d0439a67429e57a87177d63dca4b39dae10abb8",
+    "aligned": "580628c664bcad6d5f08b6706e2fd0a5b5d5704e",
+    "tree": "6c95c13a16eb6fbf62fc03235a138d3542a8de92",
+    "baseline_tree": "976b53a6b83ccdc81ac7871bbf6d40536c8a2b46"
+  },
+  "vllm": {
+    "baseline": "fd46ca5adaee11331a4c2f1b74483fef491f03cf",
+    "previous": "fd46ca5adaee11331a4c2f1b74483fef491f03cf",
+    "aligned": "575dd96da53fc0ca8e21a3cff4ee74d4f570386c",
+    "tree": "d1f36dc9d45d35d87fc46c655f07b3fe9e5ff5d6",
+    "baseline_tree": "98c2b516b81b8daa720ab68f45276ba0f332ae6d"
+  }
+}

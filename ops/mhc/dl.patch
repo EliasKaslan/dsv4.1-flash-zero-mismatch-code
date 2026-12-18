@@ -1,0 +1,233 @@
+diff -ruN mhc-q-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/arch35/mhc_pre_sinkhorn_premix_m_split_core_arch35.h mhc-dl-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/arch35/mhc_pre_sinkhorn_premix_m_split_core_arch35.h
+--- mhc-q-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/arch35/mhc_pre_sinkhorn_premix_m_split_core_arch35.h	2026-11-18 08:59:24.000000000 +0800
++++ mhc-dl-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/arch35/mhc_pre_sinkhorn_premix_m_split_core_arch35.h	2026-12-09 04:17:16.452000000 +0800
+@@ -29,7 +29,7 @@
+     __aicore__ inline MhcPreSinkhornPremixMSplitCorePart1() {}
+ 
+     __aicore__ inline void Init(GM_ADDR x, GM_ADDR hcFn, GM_ADDR hcScale, GM_ADDR hcBase, GM_ADDR premix, GM_ADDR y,
+-                                GM_ADDR post, GM_ADDR combFrag,
++                                GM_ADDR post, GM_ADDR combFrag, GM_ADDR hPre,
+                                 const MhcPreSinkhornPremixRegbaseTilingData *tilingDataPtr, TPipe *pipePtr)
+     {
+         pipe = pipePtr;
+@@ -38,6 +38,11 @@
+         if (hasPremix_) {
+             preMixGm.SetGlobalBuffer((__gm__ float *)premix);
+         }
++        emitPre_ = hasPremix_ && hPre != nullptr && tilingData->bs == 24 &&
++                   tilingData->hcMult == 4 && tilingData->d == 5120;
++        if (emitPre_) {
++            hPreGm.SetGlobalBuffer((__gm__ float *)hPre);
++        }
+         xGm.SetGlobalBuffer((__gm__ T *)x);
+         hcFnGm.SetGlobalBuffer((__gm__ float *)hcFn);
+         yGm.SetGlobalBuffer((__gm__ T *)y);
+@@ -145,7 +150,11 @@
+             SetFlag<HardEvent::MTE3_MTE2>(static_cast<event_t>(0));
+         }
+ 
+-        uint64_t cvLoopKSize = tilingData->kL1Size / tilingData->kUbSize;
++        const bool decodeRow = emitPre_ && tilingData->bs == 24 && tilingData->d == 5120 &&
++            tilingData->hcMult == 4 && tilingData->mL1Size == 2 && tilingData->kL1Size == 1024 &&
++            tilingData->kUbSize == 64 && tilingData->mUbSize == 1 && tilingData->cubeBlockDimM == 12;
++        const uint64_t ubWidth = decodeRow ? 1024 : tilingData->kUbSize;
++        uint64_t cvLoopKSize = tilingData->kL1Size / ubWidth;
+         int64_t xSplitOffset = 0;
+         int64_t ySplitOffset = 0;
+         int64_t postSplitOffset = 0;
+@@ -157,12 +166,12 @@
+             uint64_t mL1RealSize = AscendC::Std::min(tilingData->bs - mGmOffset, (uint64_t)tilingData->mL1Size);
+             uint64_t kGmStartOffset = 0;
+             uint64_t kGmEndOffset = tilingData->multCoreSplitKSize;
+-            uint64_t nd2NzBufSize = CeilAlign(tilingData->mUbSize, C0_SIZE) * RoundUp<float>(tilingData->kUbSize);
++            uint64_t nd2NzBufSize = CeilAlign(tilingData->mUbSize, C0_SIZE) * RoundUp<float>(ubWidth);
+             if ASCEND_IS_AIV {
+                 tbufPool1.Reset();
+-                tbufPool1.InitBuffer(xQue, 2, tilingData->mUbSize * RoundUp<T>(tilingData->kUbSize) * sizeof(T));
++                tbufPool1.InitBuffer(xQue, 2, tilingData->mUbSize * RoundUp<T>(ubWidth) * sizeof(T));
+                 tbufPool1.InitBuffer(
+-                    castBuf, tilingData->mUbSize * (RoundUp<float>(tilingData->kUbSize) * sizeof(float) + BLOCK_SIZE));
++                    castBuf, tilingData->mUbSize * (RoundUp<float>(ubWidth) * sizeof(float) + BLOCK_SIZE));
+                 tbufPool1.InitBuffer(nd2NzBuf, nd2NzBufSize * sizeof(float) * DOUBLE_BUFFER);
+ 
+                 xCastLocal = castBuf.Get<float>();
+@@ -219,52 +228,74 @@
+                     }
+                     float coeff = 1 / static_cast<float>(tilingData->hcMult * tilingData->d);
+                     for (int64_t cvLoopIdx = 0; cvLoopIdx < cvLoopKSize; cvLoopIdx++) {
+-                        uint64_t kRealSize = kGmOffset + tilingData->kUbSize >= kGmEndOffset ?
++                        uint64_t kRealSize = kGmOffset + ubWidth >= kGmEndOffset ?
+                                                  kGmEndOffset - kGmOffset :
+-                                                 tilingData->kUbSize;
++                                                 ubWidth;
+ 
+                         xLocal = xQue.template AllocTensor<T>();
+                         CopyIn(xGm[xGmBaseOffset + xSplitOffset +
+                                    roundIdx * tilingData->mL1Size * tilingData->hcMult * tilingData->d + kGmOffset +
+-                                   cvLoopIdx * tilingData->kUbSize],
+-                               xLocal, curRowFactor, tilingData->kUbSize,
+-                               tilingData->hcMult * tilingData->d - tilingData->kUbSize);
++                                   cvLoopIdx * ubWidth],
++                               xLocal, curRowFactor, ubWidth,
++                               tilingData->hcMult * tilingData->d - ubWidth);
+                         xQue.template EnQue(xLocal);
+                         xLocal = xQue.template DeQue<T>();
++                        if (decodeRow) {
++                            WaitFlag<HardEvent::MTE3_V>(static_cast<event_t>(bufferIdx & 1));
++                            auto dst = xNd2NzLocal[nd2NzBufSize * (bufferIdx & 1)];
++                            if (kGmOffset == kGmStartOffset) {
++                                DecodeCastRms<T, false>(rmsNormLocal, dst, xLocal, coeff);
++                            } else {
++                                DecodeCastRms<T, true>(rmsNormLocal, dst, xLocal, coeff);
++                            }
++                            xQue.template FreeTensor(xLocal);
++                            SetFlag<HardEvent::V_MTE3>(static_cast<event_t>(bufferIdx & 1));
++                            WaitFlag<HardEvent::V_MTE3>(static_cast<event_t>(bufferIdx & 1));
++                            // Write each 32-byte segment directly into its NZ row.
++                            DataCopyParams copy;
++                            copy.blockCount = 128;
++                            copy.blockLen = 1;
++                            copy.srcStride = 0;
++                            copy.dstStride = 15;
++                            CopyToL1(dst, xL1_[aL1BufferID_ * L1_BUF_OFFSET + (curBlockIdx % 2) * 8], copy);
++                            SetFlag<HardEvent::MTE3_V>(static_cast<event_t>(bufferIdx & 1));
++                            bufferIdx++;
++                            continue;
++                        }
+                         if (kGmOffset == kGmStartOffset && cvLoopIdx == 0) {
+                             VFProcessCastAndInvRmsPart1<T, false>(rmsNormLocal, xCastLocal, xLocal, coeff, curRowFactor,
+-                                                                  tilingData->kUbSize);
++                                                                  ubWidth);
+                         } else {
+                             VFProcessCastAndInvRmsPart1<T, true>(rmsNormLocal, xCastLocal, xLocal, coeff, curRowFactor,
+-                                                                 tilingData->kUbSize);
++                                                                 ubWidth);
+                         }
+                         xQue.template FreeTensor(xLocal);
+ 
+                         WaitFlag<HardEvent::MTE3_V>(static_cast<event_t>(bufferIdx & 1));
+                         VFTransND2NZ(xNd2NzLocal[nd2NzBufSize * (bufferIdx & 1)], xCastLocal, curRowFactor,
+-                                     tilingData->kUbSize);
++                                     ubWidth);
+                         SetFlag<HardEvent::V_MTE3>(static_cast<event_t>(bufferIdx & 1));
+                         WaitFlag<HardEvent::V_MTE3>(static_cast<event_t>(bufferIdx & 1));
+ 
+                         if (curBlockIdx % 2 == 0) {
+                             DataCopyParams dataCopyXParams;
+-                            dataCopyXParams.blockCount = CeilDiv(tilingData->kUbSize, C0_SIZE);
++                            dataCopyXParams.blockCount = CeilDiv(ubWidth, C0_SIZE);
+                             dataCopyXParams.blockLen = curRowFactor * C0_SIZE * sizeof(float) / BLOCK_SIZE;
+                             dataCopyXParams.srcStride = CeilAlign(curRowFactor, C0_SIZE) - curRowFactor;
+                             dataCopyXParams.dstStride = CeilAlign(mL1RealSize, 16) - curRowFactor;
+                             CopyToL1(
+                                 xNd2NzLocal[nd2NzBufSize * (bufferIdx & 1)],
+-                                xL1_[(aL1BufferID_ * L1_BUF_OFFSET) + cvLoopIdx * tilingData->kUbSize * mL1SizeAlign],
++                                xL1_[(aL1BufferID_ * L1_BUF_OFFSET) + cvLoopIdx * ubWidth * mL1SizeAlign],
+                                 dataCopyXParams);
+                         } else {
+                             DataCopyParams dataCopyXParams;
+-                            dataCopyXParams.blockCount = CeilDiv(tilingData->kUbSize, C0_SIZE);
++                            dataCopyXParams.blockCount = CeilDiv(ubWidth, C0_SIZE);
+                             dataCopyXParams.blockLen = curRowFactor * C0_SIZE * sizeof(float) / BLOCK_SIZE;
+                             dataCopyXParams.srcStride = CeilAlign(curRowFactor, C0_SIZE) - curRowFactor;
+                             dataCopyXParams.dstStride = CeilAlign(mL1RealSize, 16) - curRowFactor;
+                             CopyToL1(xNd2NzLocal[nd2NzBufSize * (bufferIdx & 1)],
+                                      xL1_[(aL1BufferID_ * L1_BUF_OFFSET) + rowFactor * (BLOCK_SIZE / sizeof(float)) +
+-                                          cvLoopIdx * tilingData->kUbSize * mL1SizeAlign],
++                                          cvLoopIdx * ubWidth * mL1SizeAlign],
+                                      dataCopyXParams);
+                         }
+                         SetFlag<HardEvent::MTE3_V>(static_cast<event_t>(bufferIdx & 1));
+@@ -286,6 +317,10 @@
+                     tilingData->rowInnerFactor * tilingData->hcMult * RoundUp<T>(tilingData->dFactor) * sizeof(T));
+                 tbufPool1.InitBuffer(yQue, 2, tilingData->rowInnerFactor * RoundUp<T>(tilingData->dFactor) * sizeof(T));
+                 tbufPool1.InitBuffer(postQue, 2, tilingData->rowInnerFactor * tilingData->hcMultAlign * sizeof(float));
++                if (decodeRow) {
++                    tbufPool1.InitBuffer(combFragQue, 1, tilingData->rowInnerFactor *
++                                         tilingData->hcMult * tilingData->hcMultAlign * sizeof(float));
++                }
+ 
+                 // TBuf
+                 tbufPool1.InitBuffer(mixesBuf,
+@@ -324,6 +359,15 @@
+                         preMixQue.EnQue(preMixLocal);
+                         preMixLocal = preMixQue.template DeQue<float>();
+                     }
++                    if (emitPre_) {
++                        SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
++                        for (int64_t r = 0; r < currentInnerRowFactor; ++r) {
++                            CopyOut(mixesLocal[r * tilingData->hcMix],
++                                    hPreGm[(mGmOffset + innerRowIdx + r) * tilingData->hcMult + preMixSplitOffset],
++                                    1, tilingData->hcMult);
++                        }
++                        SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
++                    }
+                     const LocalTensor<float> &yMixLocal = hasPremix_ ? preMixLocal : mixesLocal;
+                     for (int64_t dLoopIdx = 0; dLoopIdx < tilingData->dLoop; dLoopIdx++) {
+                         int64_t curDFactor =
+@@ -367,16 +411,34 @@
+                                roundIdx * tilingData->mL1Size * tilingData->hcMult + innerRowIdx * tilingData->hcMult],
+                         currentInnerRowFactor, tilingData->hcMult);
+                     postQue.FreeTensor(postLocal);
++                    if (decodeRow) {
++                        combFragLocal = combFragQue.AllocTensor<float>();
++                        VFProcessCombFragRLessVLUseFourUnfold(
++                            combFragLocal, mixesLocal[tilingData->hcMult * 2], hcBase2Local,
++                            hcScaleGm.GetValue(2), tilingData->hcEps, tilingData->iterTimes - 1,
++                            currentInnerRowFactor, tilingData->hcMult, tilingData->hcMult, tilingData->hcMix);
++                        combFragQue.EnQue(combFragLocal);
++                        combFragLocal = combFragQue.DeQue<float>();
++                        CopyOut(combFragLocal,
++                                combFragGm[combFragGmBaseOffset + combFragSplitOffset +
++                                           (roundIdx * tilingData->mL1Size + innerRowIdx) *
++                                           tilingData->hcMult * tilingData->hcMult],
++                                currentInnerRowFactor * tilingData->hcMult, tilingData->hcMult);
++                        combFragQue.FreeTensor(combFragLocal);
++                    }
++
++                }
++                if (!decodeRow) {
++                    // Sinkhorn batches are independent of the x/y tile's UB row factor.
++                    VFProcessCombFragElementMajor(mmXLocal, rmsNormLocal, hcBase2Local, hcScaleGm.GetValue(2),
++                                                  tilingData->hcEps, tilingData->normEps, tilingData->iterTimes - 1,
++                                                  currentRow);
++                    SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
++                    CopyOut(mmXLocal,
++                            combFragGm[combFragGmBaseOffset + combFragSplitOffset +
++                                       roundIdx * tilingData->mL1Size * tilingData->hcMult * tilingData->hcMult],
++                            1, currentRow * tilingData->hcMult * tilingData->hcMult);
+                 }
+-                // Sinkhorn batches are independent of the x/y tile's UB row factor.
+-                VFProcessCombFragElementMajor(mmXLocal, rmsNormLocal, hcBase2Local, hcScaleGm.GetValue(2),
+-                                              tilingData->hcEps, tilingData->normEps, tilingData->iterTimes - 1,
+-                                              currentRow);
+-                SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
+-                CopyOut(mmXLocal,
+-                        combFragGm[combFragGmBaseOffset + combFragSplitOffset +
+-                                   roundIdx * tilingData->mL1Size * tilingData->hcMult * tilingData->hcMult],
+-                        1, currentRow * tilingData->hcMult * tilingData->hcMult);
+                 SetFlag<HardEvent::MTE3_MTE2>(static_cast<event_t>(0));
+             }
+         }
+@@ -404,6 +466,8 @@
+     GlobalTensor<float> hcBaseGm;
+     GlobalTensor<float> postGm;
+     GlobalTensor<float> combFragGm;
++    GlobalTensor<float> hPreGm;
++    bool emitPre_ = false;
+     GlobalTensor<float> preMixGm;
+     bool hasPremix_ = false;
+ 
+diff -ruN mhc-q-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/mhc_pre_sinkhorn_premix_apt.cpp mhc-dl-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/mhc_pre_sinkhorn_premix_apt.cpp
+--- mhc-q-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/mhc_pre_sinkhorn_premix_apt.cpp	2026-11-18 08:59:24.000000000 +0800
++++ mhc-dl-src/src/mhc_pre_sinkhorn_premix_apt/op_kernel/mhc_pre_sinkhorn_premix_apt.cpp	2026-12-09 03:48:57.568000000 +0800
+@@ -60,7 +60,7 @@
+         GET_TILING_DATA_WITH_STRUCT(MhcPreSinkhornPremixRegbaseTilingData, tiling_data_in, tiling);
+         const MhcPreSinkhornPremixRegbaseTilingData *__restrict tilingData = &tiling_data_in;
+         MhcPreSinkhornPremixNs::MhcPreSinkhornPremixMSplitCorePart1<DTYPE_X> op;
+-        op.Init(x, phi, alpha, bias, premix, hin, hPost, hRes, tilingData, &pipe);
++        op.Init(x, phi, alpha, bias, premix, hin, hPost, hRes, hPre, tilingData, &pipe);
+         op.Process();
+ 
+     } else if (TILING_KEY_IS(2000)) { // K分核，Gradout
+Binary files mhc-q-src/src/mhc_pre_sinkhorn_premix_apt/__pycache__/MhcPreSinkhornPremix.cpython-312.pyc and mhc-dl-src/src/mhc_pre_sinkhorn_premix_apt/__pycache__/MhcPreSinkhornPremix.cpython-312.pyc differ
