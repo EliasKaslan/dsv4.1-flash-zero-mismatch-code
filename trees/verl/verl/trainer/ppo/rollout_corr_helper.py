@@ -1106,6 +1106,21 @@ def compute_rollout_corr_metrics_from_logprobs(
     return metrics_with_prefix
 
 
+def configure_bypass_policy_loss(
+    policy_loss_config: PolicyLossConfig, rollout_corr_config: RolloutCorrectionConfig
+) -> None:
+    """Configure the actual worker loss before its config is serialized to Ray.
+
+    Mutating only the trainer's copy during batch preparation is too late for
+    workers whose loss callable captures a dataclass config at initialization.
+    """
+    from omegaconf import open_dict
+
+    with open_dict(policy_loss_config):
+        policy_loss_config["rollout_correction"] = rollout_corr_config
+        policy_loss_config["loss_mode"] = "bypass_mode"
+
+
 def apply_bypass_mode(
     batch: DataProto,
     rollout_corr_config: Optional[RolloutCorrectionConfig] = None,
@@ -1126,8 +1141,6 @@ def apply_bypass_mode(
     Note:
         The implementation is copied from szrlee <szrlee@gmail.com>.
     """
-    from omegaconf import open_dict
-
     if "rollout_log_probs" not in batch.batch:
         raise ValueError(
             "bypass_mode=True requires rollout_log_probs in batch. "
@@ -1137,8 +1150,4 @@ def apply_bypass_mode(
     # Use rollout log probs as old log probs (zero-cost substitution)
     batch.batch["old_log_probs"] = batch.batch["rollout_log_probs"]
 
-    with open_dict(policy_loss_config):
-        # Pass rollout_correction config to actor for loss computation and metrics
-        policy_loss_config["rollout_correction"] = rollout_corr_config
-        # Always use bypass_mode loss function which handles both loss_types
-        policy_loss_config["loss_mode"] = "bypass_mode"
+    configure_bypass_policy_loss(policy_loss_config, rollout_corr_config)

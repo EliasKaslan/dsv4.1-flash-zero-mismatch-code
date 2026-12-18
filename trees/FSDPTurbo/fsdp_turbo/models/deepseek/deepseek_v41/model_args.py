@@ -195,6 +195,8 @@ class ModelArgs:
         elif not isinstance(plan, LongSequenceChunkingPlan):
             raise TypeError("long_sequence_chunking_plan must be a mapping or LongSequenceChunkingPlan")
 
+    align_rollout_numerics: bool = False
+
     @property
     def vision_enabled(self) -> bool:
         return self.vision_n_layers > 0

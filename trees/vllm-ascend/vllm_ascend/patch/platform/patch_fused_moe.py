@@ -41,6 +41,7 @@ from vllm.model_executor.layers.fused_moe.router.fused_moe_router import FusedMo
 
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.distributed.eplb.eplb_state import AscendEplbLayerState
+from vllm_ascend.ops.fused_moe.router.fused_topk_router import DEEPSEEK_V4_IMAGE_SENTINEL_COUNT
 from vllm_ascend.ops.fused_moe.router.router_factory import create_ascend_fused_moe_router
 
 _EPLB_ROUTER_ADAPTED = "_vllm_ascend_eplb_router_adapted"
@@ -130,6 +131,7 @@ def _ascend_FusedMoE(
     tid2eid: torch.Tensor | None = None,
     bias_vl: torch.Tensor | None = None,
     image_sentinel_lo: int = 129257,
+    image_sentinel_count: int = DEEPSEEK_V4_IMAGE_SENTINEL_COUNT,
     **kwargs,
 ):
     # RoutedExperts allocates its parameters before AscendMoERunner is
@@ -167,6 +169,7 @@ def _ascend_FusedMoE(
             tid2eid=hash_indices_table_for_legacy_path,
             bias_vl=bias_vl,
             image_sentinel_lo=image_sentinel_lo,
+            image_sentinel_count=image_sentinel_count,
             eplb_state=AscendEplbLayerState() if enable_router_eplb else None,
         )
     routed_experts_cls = _adapt_routed_experts_cls(routed_experts_cls)

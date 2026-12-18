@@ -214,9 +214,13 @@ class RLHFDataset(Dataset):
                         raw_prompt = self.processor.apply_chat_template(
                             messages, add_generation_prompt=True, tokenize=False, **apply_kwargs
                         )
-                        images, videos, audios = self._process_multi_modal_info(
-                            messages, self.image_patch_size, self.config
-                        )
+                        native_loader = getattr(processor, "process_multi_modal_info", None)
+                        if native_loader is not None:
+                            images, videos, audios = native_loader(messages)
+                        else:
+                            images, videos, audios = self._process_multi_modal_info(
+                                messages, self.image_patch_size, self.config
+                            )
                         if images is None and videos is None and audios is None:
                             # only text prompt
                             return len(

@@ -22,9 +22,11 @@ from math import sqrt
 import torch
 
 from fsdp_turbo.ops.registry import register_op
+from fsdp_turbo.utils.env import vision_batch_invariant
 
 
 _FULL_SEQUENCE_TOKENS = 2**31 - 1
+_BI_BLOCK_SIZE = 128
 
 
 @lru_cache(maxsize=1)
@@ -38,6 +40,12 @@ def _get_fusion_attention():
             "torch_npu.npu_fusion_attention backed by "
             "FlashAttentionScore/FlashAttentionScoreGrad"
         ) from error
+
+
+@lru_cache(maxsize=1)
+def _get_batch_invariant_attention():
+    import_module("batch_invariant_ops")
+    return torch.ops.batch_invariant_ops.npu_fused_infer_attention_score_batch_invariant
 
 
 def _validate_shape_and_dtype(tensor: torch.Tensor, name: str) -> None:
@@ -63,6 +71,23 @@ def fused_vision_flash_attention(
     query = query.contiguous()
     key = key.contiguous()
     value = value.contiguous()
+    if vision_batch_invariant():
+        if any(tensor.requires_grad for tensor in (query, key, value)):
+            raise RuntimeError("BI vision inference attention requires a frozen vision tower; no backward is provided")
+        # The packed path supplies cumulative image ends. Keep images isolated
+        # in the same TND layout used by the serving vision encoder.
+        packed = sequence_ends is not None
+        ends = list(sequence_ends) if packed else [query.shape[1]]
+        q, k, v = (query, key, value) if packed else (query[0], key[0], value[0])
+        output, _ = _get_batch_invariant_attention()(
+            query=q, key=k, value=v,
+            atten_mask=None, block_table=None, input_layout="TND", block_size=_BI_BLOCK_SIZE,
+            actual_seq_lengths=ends, actual_seq_lengths_kv=ends,
+            num_key_value_heads=k.shape[-2], num_heads=q.shape[-2],
+            scale=1.0 / sqrt(query.shape[-1]), sparse_mode=0,
+            pre_tokens=_FULL_SEQUENCE_TOKENS, next_tokens=_FULL_SEQUENCE_TOKENS,
+        )
+        return output if packed else output.unsqueeze(0)
     outputs = _get_fusion_attention()(
         query,
         key,

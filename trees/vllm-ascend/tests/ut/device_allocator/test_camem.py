@@ -157,7 +157,9 @@ class TestCaMem(PytestBase):
         allocator.wake_up()
         assert torch.allclose(weights, torch.ones_like(weights))
 
-    def test_sleep_with_only_weights_asleep(self, _npu_camem_allocator):
+    @pytest.mark.parametrize("pin_memory", [True, False])
+    def test_sleep_with_only_weights_asleep(self, _npu_camem_allocator, monkeypatch, pin_memory):
+        monkeypatch.setenv("VLLM_ASCEND_SLEEP_PIN_MEMORY", str(int(pin_memory)))
         allocator = _npu_camem_allocator
         with allocator.use_memory_pool("weights"):
             weights = torch.ones(1024, 1024, device="npu")
@@ -170,6 +172,7 @@ class TestCaMem(PytestBase):
             data.cpu_backup_tensor for data in allocator.pointer_to_data.values() if data.tag == "weights"
         )
         assert weights_backup is not None
+        assert weights_backup.is_pinned() == pin_memory
 
         allocator.wake_up(tags=["kv_cache"])
         assert all(data.is_asleep for data in allocator.pointer_to_data.values() if data.tag == "weights")
@@ -243,7 +246,7 @@ class TestCaMem(PytestBase):
         assert data.cpu_backup_tensor is None
 
     @patch("vllm_ascend.device_allocator.camem.unmap_and_release")
-    @patch("vllm_ascend.device_allocator.camem.memcpy")
+    @patch("vllm_ascend.device_allocator.camem.memcpy", return_value=0)
     def test_sleep_offload_and_discard(self, mock_memcpy, mock_unmap):
         allocator = CaMemAllocator.get_instance()
 
@@ -278,7 +281,7 @@ class TestCaMem(PytestBase):
         assert mock_memcpy.called
 
     @patch("vllm_ascend.device_allocator.camem.create_and_map")
-    @patch("vllm_ascend.device_allocator.camem.memcpy")
+    @patch("vllm_ascend.device_allocator.camem.memcpy", return_value=0)
     def test_wake_up_loads_and_clears_cpu_backup(self, mock_memcpy, mock_create_and_map):
         allocator = CaMemAllocator.get_instance()
 
@@ -292,6 +295,23 @@ class TestCaMem(PytestBase):
         mock_create_and_map.assert_called_once_with(handle)
         assert data.cpu_backup_tensor is None
         assert mock_memcpy.called
+
+    @patch("vllm_ascend.device_allocator.camem.unmap_and_release")
+    @patch("vllm_ascend.device_allocator.camem.create_and_map")
+    @patch("vllm_ascend.device_allocator.camem.memcpy", side_effect=[123, 0])
+    def test_wake_retry_preserves_backup(self, mock_memcpy, mock_map, mock_unmap):
+        allocator = CaMemAllocator.get_instance()
+        backup = torch.arange(8, dtype=torch.uint8)
+        handle = (1, backup.nbytes, 1000, 0)
+        data = AllocationData(handle, "weights", cpu_backup_tensor=backup, is_asleep=True)
+        allocator.pointer_to_data = {1000: data}
+        with pytest.raises(RuntimeError, match="ACL status 123"):
+            allocator.wake_up(tags=["weights"])
+        mock_unmap.assert_called_once_with(handle)
+        assert data.is_asleep and data.cpu_backup_tensor is backup
+        allocator.wake_up(tags=["weights"])
+        assert not data.is_asleep and data.cpu_backup_tensor is None
+        assert mock_map.call_count == mock_memcpy.call_count == 2
 
     def test_use_memory_pool_context_manager(self):
         allocator = CaMemAllocator.get_instance()

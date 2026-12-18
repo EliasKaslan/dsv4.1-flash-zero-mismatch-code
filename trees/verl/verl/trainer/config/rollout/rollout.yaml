@@ -30,6 +30,9 @@ full_determinism: false
 # enable_full_determinism() when full_determinism is True.
 seed: 42
 
+# Derive a reproducible sampling seed from global step and global request priority.
+seed_per_request: false
+
 # typically the same as data max prompt length
 # same as data.max_prompt_length if it exists
 prompt_length: ${oc.select:data.max_prompt_length,512}
@@ -62,6 +65,9 @@ free_cache_engine: True
 
 # TP size for rollout. Not effective for hf
 tensor_model_parallel_size: 2
+
+# Number of context-parallel ranks per vLLM prefill replica.
+prefill_context_parallel_size: 1
 
 # DP size for rollout
 data_parallel_size: 1

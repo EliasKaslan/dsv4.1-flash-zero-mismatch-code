@@ -556,9 +556,13 @@ class ReplayBufferAsync(ReplayBuffer):
         Returns the sampleable uids and the eviction metrics accrued while waiting.
         """
         last_debug_time = time.time()
+        import os
         eviction_metrics: dict = {}
 
         while True:
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+                from verl.utils.debug.dsv41_async_guard import check_stop
+                check_stop()
             # Eviction and selection share one snapshot so newly terminal stale groups wait for the next eviction pass.
             self._sync_metadata_from_transfer_queue()
 

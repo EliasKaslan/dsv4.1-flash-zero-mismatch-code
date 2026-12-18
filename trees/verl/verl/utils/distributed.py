@@ -14,9 +14,11 @@
 """Utilities for distributed training."""
 
 import ctypes
+import json
 import os
 import socket
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import ray
@@ -29,7 +31,22 @@ from verl.utils.net_utils import is_ipv6
 
 def set_numa_affinity():
     if is_npu_available:
-        # TODO (FightingZhen) libnuma.so is not available in e2e_ascend CI image, remove this code after image update.
+        # The launcher may assign host CPUs to physical NPUs from the measured node topology.
+        binding = os.environ.get("VERL_NPU_CPU_AFFINITY")
+        if binding:
+            device = (ray.get_runtime_context().get_accelerator_ids()[get_resource_name()][0]
+                      if ray.is_initialized() else os.environ["LOCAL_RANK"])
+            cpus = set(json.loads(binding)[str(device)]) & os.sched_getaffinity(0)
+            if not cpus:
+                raise ValueError(f"The host CPU set for NPU {device} is outside the worker's allowed CPUs")
+            # Ray and PyTorch can create their worker and OpenMP threads before initialization.
+            os.sched_setaffinity(0, cpus)
+            for thread in Path("/proc/self/task").iterdir():
+                try:
+                    os.sched_setaffinity(int(thread.name), cpus)
+                except ProcessLookupError:
+                    continue  # A temporary runtime thread exited during enumeration.
+            print(f"[npu-cpu-affinity] pid={os.getpid()} npu={device} cpus={sorted(os.sched_getaffinity(0))}", flush=True)
         return
 
     initialized = False

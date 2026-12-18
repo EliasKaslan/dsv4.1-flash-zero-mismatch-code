@@ -37,7 +37,10 @@ class PPOTrainerColocateAsync(PPOTrainer):
     def on_step_end(self):
         with marked_timer("update_weights", self.timing_raw, color="red"):
             # wake up all replicas to update weights
+            import time
+            t0 = time.perf_counter()
             self.checkpoint_manager.update_weights(self.global_steps)
+            self._sync_wall_s = time.perf_counter() - t0
             # resume generation
             self.checkpoint_manager.resume_generation_replicas()
 

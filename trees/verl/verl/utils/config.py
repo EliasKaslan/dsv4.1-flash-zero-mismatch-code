@@ -116,6 +116,18 @@ def validate_config(
                 model_parallel_size * config.actor_rollout_ref.actor.megatron.context_parallel_size
             )
             minimal_bsz = megatron_dp * config.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu
+        elif config.actor_rollout_ref.actor.strategy == "fsdp_turbo_dsv41":
+            actor = config.actor_rollout_ref.actor
+            dist = OmegaConf.select(actor, "fsdp_config.turbo_config.distributed") or {}
+            # The FSDP-Turbo engine dispatches one batch shard per context-data group rank.
+            cp_size = dist.get("kv_allgather_parallel_size", 1) * max(
+                dist.get("ulysses_parallel_size", 1), dist.get("kcp_parallel_size", 1)
+            )
+            model_parallel_size = cp_size * dist.get("tensor_parallel_size", 1)
+            assert model_parallel_size > 0 and n_gpus % model_parallel_size == 0, (
+                f"FSDP-Turbo model parallel size ({model_parallel_size}) must divide n_gpus ({n_gpus})"
+            )
+            minimal_bsz = n_gpus // model_parallel_size * (actor.ppo_micro_batch_size_per_gpu or 1)
         else:
             minimal_bsz = n_gpus
 

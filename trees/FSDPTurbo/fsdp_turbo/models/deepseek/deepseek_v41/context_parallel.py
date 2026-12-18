@@ -30,7 +30,7 @@ from fsdp_turbo.distributed.context_parallel.kv_allgather.utils import kv_allgat
 from fsdp_turbo.ops.lightning_indexer import fused_lightning_indexer
 from fsdp_turbo.ops.sparse_attention import indexed_sparse_attention
 from fsdp_turbo.ops.sparse_indexer_loss import record_indexer_gradient
-from .indexer import _compute_index_score, canonical_index_order
+from .indexer import _compute_index_score, canonical_index_order, select_candidate_blocks
 from .layers import apply_rotary_emb
 from .runtime import ContextParallelAttentionState
 
@@ -321,6 +321,7 @@ def _indexer_forward(
     candidates,
     *,
     attention_mask=None,
+    valid_lengths=None,
 ):
     ratio, rope_head_dim = indexer.compress_ratio, indexer.rope_head_dim
     length = hidden_states.shape[1]
@@ -361,13 +362,51 @@ def _indexer_forward(
         # SparseFlashMla already canonicalizes each query tile at its call boundary.
         return indices, index_k, candidates, (q, index_k, weights)
     if (
-        indexer.stream_indexer_enabled
+        valid_lengths is None and indexer.stream_indexer_enabled
         and q.shape[0] * length * indexer.n_local_heads * total > indexer.chunking_plan.max_dense_index_elements
     ):
         indices, candidates = _stream_indexer_forward(indexer, q, index_k, weights, start, total, candidates)
         return indices, index_k, candidates, (q, index_k, weights)
-    scores = _compute_index_score(q, index_k, weights)
     visible = (torch.arange(start + 1, start + length + 1, device=hidden_states.device) // ratio).unsqueeze(-1)
+    if valid_lengths is not None:
+        # Exclude alignment padding from the selection width. Match the ordinary
+        # training indexer's topk and position sort for the original sequence.
+        selected, new_candidates = [], []
+        width = min(indexer.index_topk, total // ratio)
+        for i, valid in enumerate(valid_lengths):
+            key_count = valid // ratio
+            if not key_count:
+                selected.append(q.new_full((length, width), -1, dtype=torch.int32))
+                if indexer.is_candidate_source:
+                    new_candidates.append(q.new_zeros((length, total // ratio), dtype=torch.bool))
+                continue
+            scores = _compute_index_score(q[i:i + 1], index_k[i:i + 1, :key_count], weights[i:i + 1])[0]
+            scores.masked_fill_(torch.arange(key_count, device=q.device) >= visible, -torch.inf)
+            if indexer.is_candidate_source:
+                keep = select_candidate_blocks(
+                    scores, visible, indexer.candidate_topk_blocks, indexer.candidate_block_size
+                )
+                new_candidates.append(F.pad(keep, (0, total // ratio - key_count), value=False))
+            elif indexer.uses_candidates:
+                scores = scores.masked_fill(~candidates[i, :, :key_count], -torch.inf)
+            count = min(width, key_count)
+            indices = scores.topk(count, dim=-1, sorted=False).indices.sort(dim=-1).values
+            indices = torch.where(indices < visible, indices, -1).int()
+            selected.append(F.pad(indices, (0, width - count), value=-1))
+        for row, valid in zip(selected, valid_lengths):
+            if valid < start + length:
+                # BSND infers the number of indices it reads from the physical
+                # causal prefix, even for alignment queries excluded from loss.
+                first_pad = max(0, valid - start)
+                columns = torch.arange(width, device=q.device, dtype=torch.int32)
+                row[first_pad:] = torch.where(columns < visible[first_pad:], columns, -1)
+        candidates = torch.stack(new_candidates) if indexer.is_candidate_source else candidates
+        # All CP consumers (tiled attention and auxiliary indexer loss) use
+        # offsets in the concatenated [original KV, compressed KV] address space.
+        relative = torch.stack(selected)
+        indices = torch.where(relative >= 0, relative + total, -1)
+        return indices, index_k, candidates, (q, index_k, weights)
+    scores = _compute_index_score(q, index_k, weights)
     scores.masked_fill_(torch.arange(total // ratio, device=hidden_states.device) >= visible, -torch.inf)
     if indexer.is_candidate_source:
         candidates = _select_candidate_blocks(
@@ -488,7 +527,7 @@ def compute_context_parallel_attention(
     batch, length, _ = hidden_states.shape
     size, rank = dist.get_world_size(group), dist.get_rank(group)
     start, total = rank * length, size * length
-    compress_kv, index_k, topk_idxs, candidates, indexer_inputs = (
+    compress_kv, index_k, topk_idxs, candidates, indexer_inputs, valid_lengths = (
         state if state is not None else ContextParallelAttentionState()
     )
     rope_head_dim = attention.rope_head_dim
@@ -518,6 +557,7 @@ def compute_context_parallel_attention(
                 index_k,
                 candidates,
                 **({"attention_mask": attention_mask} if attention.indexer.use_fused_lightning_indexer else {}),
+                valid_lengths=valid_lengths,
             )
         if latent is not None:
             # Index K was computed from the unrotated latent above. Clone before
@@ -563,4 +603,4 @@ def compute_context_parallel_attention(
         compress_kv=compress_kv if fused_compressed else None,
         topk_idxs=topk_idxs if fused_compressed else None,
     )
-    return output, ContextParallelAttentionState(compress_kv, index_k, topk_idxs, candidates, indexer_inputs)
+    return output, ContextParallelAttentionState(compress_kv, index_k, topk_idxs, candidates, indexer_inputs, valid_lengths)

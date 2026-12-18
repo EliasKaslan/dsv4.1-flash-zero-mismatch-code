@@ -51,6 +51,7 @@ def _resolve_vllm_weight_sync_local_rank(worker_local_rank: int, parallel_config
         return worker_local_rank
 
     tp_size = max(int(getattr(parallel_config, "tensor_parallel_size", 1) or 1), 1)
+    pcp_size = max(int(getattr(parallel_config, "prefill_context_parallel_size", 1) or 1), 1)
     dp_size = int(getattr(parallel_config, "data_parallel_size", 1) or 1)
     dp_local_size = int(getattr(parallel_config, "data_parallel_size_local", 1) or 1)
     if dp_size <= 1 and dp_local_size <= 1:
@@ -67,8 +68,8 @@ def _resolve_vllm_weight_sync_local_rank(worker_local_rank: int, parallel_config
     if dp_local_rank is None:
         return worker_local_rank
 
-    tp_rank = worker_local_rank % tp_size
-    return int(dp_local_rank) * tp_size + tp_rank
+    ranks_per_dp = tp_size * pcp_size
+    return int(dp_local_rank) * ranks_per_dp + worker_local_rank % ranks_per_dp
 
 
 def set_death_signal():
@@ -346,8 +347,21 @@ class vLLMColocateWorkerExtension:
                 peft_config=peft_config,
                 base_sync_done=base_sync_done,
             )
+            if os.environ.get("VERL_DSV41_SYNC_AUDIT_DIR"):
+                from verl.workers.rollout.vllm_rollout.dsv41_weight_precision_audit import audit_loaded_weights
 
-        receiver.receive_weights(on_bucket_received=on_bucket_received)
+                audit_loaded_weights(self.model_runner.model, weights)
+
+        from verl.workers.rollout.vllm_rollout.reload_index import reload_indexes
+
+        cache_indexes = (
+            is_npu_available and not peft_config and not self._is_qat_model
+            and not self._is_modelopt_qat and not is_fp8_model(self.model_runner.vllm_config)
+            and not self._use_mtp_drafter_weight_sync()
+            and os.environ.get("VERL_DSV41_LOCAL_EXPERT_EXPORT") == "1"
+        )
+        with reload_indexes(self.model_runner.model, cache_indexes):
+            receiver.receive_weights(on_bucket_received=on_bucket_received)
         t_step2 = time.perf_counter()
 
         # =========================== step 3: process weights after loading ===========================
@@ -376,6 +390,16 @@ class vLLMColocateWorkerExtension:
 
             for model, model_config in self._iter_all_models_with_config():
                 process_weights_after_loading(model, model_config, self.device)
+                nz_count = 0
+                for layer in model.modules():
+                    if not getattr(layer, "_top32_nz", False):
+                        continue
+                    pair = (layer.w13_weight, layer.w2_weight)
+                    if (tuple(t.data_ptr() for t in pair) != layer._top32_addresses
+                            or any(hasattr(t, "_top32_reload") for t in pair)):
+                        raise RuntimeError("NZ reload incomplete or captured address changed")
+                    nz_count += 1
+                print(f"[top32-nz] finalized {nz_count} expert layers", flush=True)
 
         if prof:
             print(

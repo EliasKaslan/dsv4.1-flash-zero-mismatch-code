@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from vllm.model_executor.layers.linear import ReplicatedLinear
 
+from vllm_ascend import envs
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.ops.triton.engram_gate import fused_engram_gate
 
@@ -20,6 +21,7 @@ class AscendEngram(nn.Module):
         self.dim = config.hidden_size
         self.hc_mult = config.hc_mult
         self.eps = config.rms_norm_eps
+        self.training_gate = envs.VLLM_ASCEND_DSV41_TRAINING_ENGRAM
         self.wkv = ReplicatedLinear(
             (config.engram_max_ngram_size - 1) * config.engram_n_heads * config.engram_head_dim,
             (self.hc_mult + 1) * self.dim,
@@ -41,6 +43,7 @@ class AscendEngram(nn.Module):
         kv = self.wkv(rows)
         if (
             rotation is None
+            and not self.training_gate
             and hidden_states.device.type == "npu"
             and get_current_hardware_profile().supports(HardwareCapability.ENGRAM_UNROTATED_GATE)
         ):
@@ -54,4 +57,5 @@ class AscendEngram(nn.Module):
             rotation,
             token_mask,
             self.eps,
+            training_gate=self.training_gate and rotation is None,
         )

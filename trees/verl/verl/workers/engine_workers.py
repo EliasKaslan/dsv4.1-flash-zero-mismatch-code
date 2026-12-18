@@ -652,7 +652,11 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
             # TODO: move rollout_device_mesh into ServerAdapter
             # 3.1 build rollout device mesh (sglang need only)
-            infer_tp = rollout_config.tensor_model_parallel_size * rollout_config.data_parallel_size
+            infer_tp = (
+                rollout_config.tensor_model_parallel_size
+                * rollout_config.prefill_context_parallel_size
+                * rollout_config.data_parallel_size
+            )
             infer_pp = rollout_config.pipeline_model_parallel_size
             infer_world_size = infer_tp * infer_pp
             dp = self.world_size // infer_world_size
@@ -766,9 +770,6 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             return metrics or {}
 
         set_expandable_segments(False)
-        get_torch_device().empty_cache()
-        log_gpu_memory_usage("Before resume weights", logger=logger)
-
         # 1. resume rollout memory (weights were released during sleep)
         # sleep_level=1 (adapter mode) in SGLang never released weights, so do not resume them.
         # vLLM is different: its level-1 sleep goes through CuMemAllocator.sleep(offload_tags=("weights",))
@@ -778,8 +779,34 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         else:
             # vLLM: level-1 sleep still unmaps weights → must resume.
             resume_weights = self.config.rollout.free_cache_engine
+        # Only the server-owning trainer sends the wake RPC, but it restores
+        # every EP worker. Peers must return their training pools first, and
+        # cannot start staging export buckets while that RPC is still running.
+        colocated_vllm = (
+            resume_weights and self.config.rollout.get("name") == "vllm"
+            and self.config.actor.strategy == "fsdp_turbo_dsv41"
+        )
+        if colocated_vllm:
+            get_torch_device().synchronize()
+            if (torch.distributed.get_world_size() == 4 and get_torch_device() is getattr(torch, "npu", None)
+                    and os.environ.get("VERL_DSV41_UPDATE_AUDIT_DIR")):
+                from verl.utils.dsv41_sync_cleanup import cleanup
+                cleanup(self, get_torch_device(), global_steps, torch.distributed.get_rank(), aggressive_empty_cache)
+            else:
+                aggressive_empty_cache(force_sync=True, max_retries=1)
+            await asyncio.to_thread(torch.distributed.barrier)
+        else:
+            get_torch_device().empty_cache()
+        log_gpu_memory_usage("Before resume weights", logger=logger)
+        if colocated_vllm and os.environ.get("VERL_DSV41_UPDATE_AUDIT_DIR"):
+            device = get_torch_device()
+            free, total = device.mem_get_info()
+            print(f"[pre-wake weights] rank={torch.distributed.get_rank()} free={free} total={total} "
+                  f"allocated={device.memory_allocated()} reserved={device.memory_reserved()}", flush=True)
         if resume_weights:
             await self.rollout.resume(tags=["weights"])
+        if colocated_vllm:
+            await asyncio.to_thread(torch.distributed.barrier)
         log_gpu_memory_usage("After resume weights", logger=logger)
 
         # 2. determine if we need a base weight sync (adapter path only)

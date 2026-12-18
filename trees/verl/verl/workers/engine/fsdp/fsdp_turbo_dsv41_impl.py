@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -52,7 +53,10 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+from torch.nn import functional as F
 
+from verl.utils import tensordict_utils as tu
+from verl.utils.dataset.dataset_utils import DatasetPadMode
 from verl.utils.device import get_device_id
 
 from ..base import EngineRegistry
@@ -154,6 +158,9 @@ def _normalize_dsv41_images(images):
 
     normalized = []
     for sample in images:
+        # The tokenizer may retain its one-sample batch axis inside each feature.
+        while isinstance(sample, (list, tuple)) and len(sample) == 1 and isinstance(sample[0], (list, tuple)):
+            sample = sample[0]
         records = []
         for image in sample or ():
             if isinstance(image, dict):
@@ -492,7 +499,7 @@ def _read_direct_shards(plan, checkpoint_dir: Path) -> tuple[dict[str, torch.Ten
             values[name] = value
             total_bytes += value.numel() * value.element_size()
     finally:
-        del handles
+        handles.clear()
     return values, total_bytes
 
 
@@ -619,7 +626,7 @@ def _verify_direct_shards(plan, checkpoint_dir: Path, module) -> int:
                 )
             checked += 1
     finally:
-        del handles
+        handles.clear()
 
     # Fused expert parameters get their own check: rank0 independently assembles the
     # whole stacked tensor (the same recurrence read_dsv41_checkpoint_state_dict uses)
@@ -655,7 +662,7 @@ def _verify_direct_shards(plan, checkpoint_dir: Path, module) -> int:
                         full[expert_id, cursor : cursor + piece.shape[0]] = piece
                         cursor += piece.shape[0]
         finally:
-            del handles
+            handles.clear()
         if entry["kind"] == "shard":
             window = tuple(slice(o, o + s) for o, s in zip(entry["offset"], entry["local_shape"]))
             expected_shape = entry["local_shape"]
@@ -914,9 +921,11 @@ def refresh_dsv41_expert_metadata(module, device) -> None:
     at forward time, and meta-built expert tensors leave it on the meta device with
     uninitialized contents. Must run once the expert weights are real.
     """
-    from fsdp_turbo.distributed.expert_parallel.expert_parallel import refresh_expert_parallel_metadata
-
-    refresh_expert_parallel_metadata(module, device=device)
+    for experts in module.modules():
+        if hasattr(experts, "expert_ids_per_ep_rank"):
+            experts.expert_ids_per_ep_rank = torch.arange(
+                experts.num_global_experts, dtype=torch.int32, device=device
+            ).remainder(experts.num_local_experts)
 
 
 # [1120 RL TND] ------------------------------------------------------------------
@@ -1115,6 +1124,295 @@ def _restore_ignored_modules_device(module, fsdp_turbo_config) -> None:
     device=["npu", "cuda"],
 )
 class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
+    def _init_device_mesh(self):
+        from verl.utils.dsv41_determinism import enable_level3
+
+        if os.environ.get("VERL_DSV41_DISABLE_ACTOR_THP") == "1":
+            # Scope the host-page experiment to this Linux worker's own address space.
+            import ctypes
+
+            prctl = ctypes.CDLL(None, use_errno=True).prctl
+            prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
+            prctl.restype = ctypes.c_int
+            if prctl(41, 1, 0, 0, 0) < 0:  # PR_SET_THP_DISABLE
+                err = ctypes.get_errno()
+                raise OSError(err, os.strerror(err))
+            if prctl(42, 0, 0, 0, 0) != 1:  # PR_GET_THP_DISABLE
+                raise RuntimeError("Actor transparent huge pages are still enabled")
+        self._aligned_bsnd = self.engine_config.dsv41_sfa_layout == "BSND"
+        if self._aligned_bsnd:
+            enable_level3()
+        super()._init_device_mesh()
+        self._kv_cp_size = self._parallel_state.get_kvallgather_group_size()
+        if self._aligned_bsnd:
+            level = enable_level3()
+            if (os.environ.get("VERL_DSV41_FIXED_CATALOG") or os.environ.get("VERL_DSV41_DAPO_AUDIT")) and not self.engine_config.forward_only:
+                from verl.utils.debug.dsv41_fixed_run import write_record
+
+                mesh = self._parallel_state
+                sizes = [mesh.get_tp_group_size(), mesh.get_fsdp_group_size(), mesh.get_ep_group_size(), self._kv_cp_size]
+                world = int(os.environ.get("NDEVICES_PER_NODE", "8"))
+                if sizes != [1, world, world, 4]:
+                    raise RuntimeError(f"Unexpected Actor TP/FSDP/EP/CP group sizes: {sizes}")
+                rank = dist.get_rank()
+                path = Path(os.environ["VERL_DSV41_RUN_DIR"]) / "actors" / f"rank{rank:03d}.json"
+                write_record(path, {"rank": rank, "sizes": sizes, "level": level, "cp_rank": mesh.get_kvallgather_rank()})
+
+    def is_mp_src_rank_with_outputs(self):
+        if self._kv_cp_size > 1:
+            return self._parallel_state.get_kvallgather_rank() == 0
+        return super().is_mp_src_rank_with_outputs()
+
+    def forward_backward_batch(self, data, loss_function, forward_only=False):
+        limit = int(os.environ.get("VERL_DSV41_ACTOR_REUSE_MIB", "0"))
+        if forward_only or not limit:
+            return super().forward_backward_batch(data, loss_function, forward_only)
+        from verl.utils.dsv41_actor_residency import reuse_until_update
+
+        with reuse_until_update(self.module, limit * 2**20):
+            return super().forward_backward_batch(data, loss_function, forward_only)
+
+    def optimizer_step(self):
+        if os.environ.get("VERL_DSV41_DETECT_ANOMALY") == "1":
+            checked = 0
+            for name, parameter in self.module.named_parameters():
+                if parameter.grad is None:
+                    continue
+                local = parameter.grad.to_local() if hasattr(parameter.grad, "to_local") else parameter.grad
+                checked += 1
+                if not torch.isfinite(local).all().item():
+                    raise FloatingPointError(f"NONFINITE_STORED_GRAD {name} shape={tuple(local.shape)} dtype={local.dtype}")
+            print(f"STORED_GRAD_CHECK rank={dist.get_rank()} count={checked}", flush=True)
+        audit_dir = os.environ.get("VERL_DSV41_UPDATE_AUDIT_DIR")
+        if not audit_dir:
+            return super().optimizer_step()
+        import time
+
+        from verl.utils.debug.optimizer_update_audit import capture_optimizer_samples, write_optimizer_update_audit
+
+        if (
+            os.environ.get("FSDP_TURBO_GRAD_PIN_MAX_SHARD_MIB")
+            and dist.get_rank() == 0 and not getattr(self, "_dsv41_audited_optimizer_calls", 0)
+        ):
+            placement = {name: {"count": 0, "bytes": 0} for name in ("host_pinned", "host_pageable", "device")}
+            for parameter in self.module.parameters():
+                if parameter.grad is None:
+                    continue
+                grad = parameter.grad.to_local() if hasattr(parameter.grad, "to_local") else parameter.grad
+                kind = "device"
+                if grad.device.type == "cpu":
+                    kind = "host_pinned" if grad.is_pinned() else "host_pageable"
+                placement[kind]["count"] += 1
+                placement[kind]["bytes"] += grad.numel() * grad.element_size()
+            path = Path(audit_dir) / "first_gradient_placement_rank000.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(placement) + "\n", encoding="utf-8")
+        audit_started = time.perf_counter()
+        before = capture_optimizer_samples(self.module, self.optimizer)
+        started = time.perf_counter()
+        grad_norm = super().optimizer_step()
+        elapsed = time.perf_counter() - started
+        after = capture_optimizer_samples(self.module, self.optimizer)
+        self._dsv41_audited_optimizer_calls = getattr(self, "_dsv41_audited_optimizer_calls", 0) + 1
+        write_optimizer_update_audit(audit_dir, before, after,
+            step=self._dsv41_audited_optimizer_calls, grad_norm=grad_norm, elapsed_seconds=elapsed)
+        if dist.get_rank() % 8 == 0:
+            print("[dsv41-optimizer-audit-time] " + json.dumps({
+                "rank": dist.get_rank(), "step": self._dsv41_audited_optimizer_calls,
+                "sample_compare_write_s": time.perf_counter() - audit_started - elapsed,
+            }), flush=True)
+        return grad_norm
+
+    def _record_cp_scores(self, shape, dtype, selected, scoring):
+        if self.engine_config.forward_only and (os.environ.get("VERL_DSV41_DAPO_AUDIT") or os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1"):
+            return
+        if not getattr(self, "_logged_cp_score_shape", False):
+            receipt = dict(rank=self.rank, cp_rank=self._parallel_state.get_kvallgather_rank(),
+                           local_shape=list(shape), dtype=str(dtype), scoring=scoring,
+                           gathered_scores=selected.numel())
+            print("[dsv41-cp-local-scores] " + json.dumps(receipt), flush=True)
+            metrics = os.environ.get("VERL_FILE_LOGGER_PATH")
+            if metrics:
+                cfg = self.fsdp_turbo_config
+                ep = cfg.distributed.ep_plan
+                plan = cfg.memory.recompute_plan
+                receipt.update(
+                    dispatcher=str(getattr(ep, "dispatcher", None)),
+                    chunks=getattr(ep, "moe_num_chunks", 0),
+                    chunk_recompute=bool(getattr(ep, "chunk_moe_recompute", False)),
+                    swap_inputs=bool(getattr(plan, "swap_inputs", False)),
+                    recompute=bool(cfg.memory.recompute),
+                    recompute_modules=list(getattr(plan, "apply_modules", plan) or []),
+                    optimizer=type(self.optimizer).__name__,
+                    offload_policy=bool(self.engine_config.offload_policy),
+                    token_chunk=int(os.environ.get("MY_ENV_DSV41_CHUNKED_LOGPROB_SIZE", "512")),
+                )
+                blocks = self.module.model.layers
+                receipt["policy_layers"] = sorted(layer.layer_id for layer in blocks)
+                receipt["checkpointed_policy_layers"] = sorted(
+                    layer.layer_id for layer in blocks if getattr(layer, "_fsdp_turbo_activation_recompute", False)
+                )
+                if os.environ.get("VERL_DSV41_DISABLE_ACTOR_THP") == "1":
+                    status = Path("/proc/self/status").read_text().splitlines()
+                    receipt["thp_enabled"] = int(next(line.split()[-1] for line in status
+                                                      if line.startswith("THP_enabled:")))
+                directory = Path(metrics).parent / "cp_scores"
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / f"rank{self.rank:03d}.json").write_text(json.dumps(receipt) + "\n")
+            self._logged_cp_score_shape = True
+
+    def prepare_model_outputs(self, output, output_args, micro_batch, logits_processor_func):
+        """Compute raw log probabilities from FP32 logits, as the rollout does."""
+        if not self._aligned_bsnd:
+            return super().prepare_model_outputs(output, output_args, micro_batch, logits_processor_func)
+        if output_args.get("aligned_chunk_scores"):
+            from verl.utils.dsv41_logprob import gather_local_scores
+
+            ids = micro_batch["input_ids"]
+            scores = output.log_probs
+            selected = gather_local_scores(
+                scores, output_args["input_ids_rmpad_rolled"].numel(), self._parallel_state.get_kvallgather_group()
+            )
+            self._record_cp_scores((1, scores.numel()), scores.dtype, selected, "chunked_v2")
+            return {"log_probs": torch.nested.nested_tensor_from_jagged(selected, ids.offsets())}
+        raw_log_probs = None
+        if getattr(output, "logits", None) is not None:
+            temperature = micro_batch["temperature"] if "temperature" in micro_batch else None
+            unit_temperature = (
+                bool((temperature == 1).all().item())
+                if isinstance(temperature, torch.Tensor)
+                else temperature == 1
+            )
+            labels = output_args.get("input_ids_rmpad_rolled")
+            input_ids = micro_batch["input_ids"]
+            processor = getattr(getattr(self, "model_config", None), "processor", None)
+            banned_ids = []
+            if processor is not None:
+                from verl.workers.rollout.utils import get_vision_placeholder_token_ids
+
+                banned_ids = get_vision_placeholder_token_ids(processor)
+            local_scores = os.environ.get("VERL_DSV41_CP_LOCAL_SCORES") == "1"
+            single_scorer = os.environ.get("VERL_DSV41_SINGLE_SCORER") == "1"
+            only_scores = (local_scores or single_scorer) and (
+                not tu.get_non_tensor_data(micro_batch, "use_remove_padding", default=True)
+                and tu.get_non_tensor_data(micro_batch, "pad_mode", default=DatasetPadMode.NO_PADDING)
+                == DatasetPadMode.NO_PADDING
+                and not any(tu.get_non_tensor_data(micro_batch, key, default=False) for key in (
+                    "use_fused_kernels", "calculate_entropy", "calculate_sum_pi_squared",
+                    "distillation_use_topk", "distillation_only",
+                ))
+            )
+            if (
+                local_scores and only_scores and self._kv_cp_size > 1 and unit_temperature
+                and os.environ.get("VERL_DSV41_V2_LOGPROBS") == "1"
+                and labels is not None and input_ids.is_nested and output.logits.size(0) == 1
+            ):
+                from verl.utils.dsv41_logprob import cp_selected_log_probs
+
+                selected = cp_selected_log_probs(
+                    output.logits[0], labels, self._parallel_state.get_kvallgather_group(), banned_ids,
+                )
+                self._record_cp_scores(output.logits.shape, output.logits.dtype, selected, "dense_v2")
+                return {"log_probs": torch.nested.nested_tensor_from_jagged(selected, input_ids.offsets())}
+            if self._kv_cp_size > 1:
+                from fsdp_turbo.distributed.context_parallel.kv_allgather.utils import kv_allgather
+
+                # The actor loss expects full sequences on each CP replica.
+                # The autograd gather returns gradients to the owning query stripe.
+                output.logits = kv_allgather(output.logits, self._parallel_state.get_kvallgather_group(), gather_dim=1)
+            output.logits = output.logits.float()
+            # Rollout excludes input-only vision placeholders in its model-level
+            # compute_logits wrapper, before raw scoring. Use the same policy
+            # support here; masking response positions would hide real failures.
+            if banned_ids:
+                banned_index = torch.tensor(banned_ids, dtype=torch.long, device=output.logits.device)
+                output.logits = output.logits.index_fill(-1, banned_index, float("-inf"))
+            # The rollout scores with log_softmax + gather. Cross entropy is
+            # mathematically equivalent but can differ by an FP32 bit (or -0).
+            # Preserve the standard path for other temperatures/layouts.
+            # TensorDict indexing unwraps NonTensorData scalars; .get() does not.
+            if labels is not None and unit_temperature and input_ids.is_nested:
+                if single_scorer and output.logits.size(0) == 1:
+                    logits = output.logits[0, :labels.numel()]
+                else:
+                    lengths = input_ids.offsets().diff().tolist()
+                    logits = torch.cat([output.logits[index, :length] for index, length in enumerate(lengths)])
+                if os.environ.get("VERL_DSV41_V2_LOGPROBS") == "1":
+                    from verl.utils.dsv41_logprob import selected_log_probs
+                    selected = selected_log_probs(logits, labels)
+                else:
+                    scores = torch.nn.functional.log_softmax(logits, dim=-1)
+                    selected = scores.gather(-1, labels.reshape(-1, 1)).squeeze(-1)
+                raw_log_probs = torch.nested.nested_tensor_from_jagged(selected, input_ids.offsets())
+                # Plain dense GRPO requests only raw log_probs. The parent would
+                # allocate another vocabulary-sized buffer and score it again.
+                if single_scorer and only_scores:
+                    return {"log_probs": raw_log_probs}
+        result = super().prepare_model_outputs(output, output_args, micro_batch, logits_processor_func)
+        if raw_log_probs is not None:
+            result["log_probs"] = raw_log_probs
+        return result
+
+    def forward_step(self, micro_batch, loss_function, forward_only):
+        from verl.utils.dsv41_determinism import enable_level3
+
+        if not self._aligned_bsnd:
+            return super().forward_step(micro_batch, loss_function, forward_only)
+        enable_level3()
+        if self._kv_cp_size > 1:
+            tu.assign_non_tensor(micro_batch, dsv41_write_raw_audit=self.is_mp_src_rank_with_outputs())
+        if os.environ.get("VERL_DSV41_DETECT_ANOMALY") == "1":
+            # Global anomaly checks call an unsupported DTensor reduction.
+            # Check each local parameter shard without changing its gradient.
+            torch.autograd.set_detect_anomaly(False)
+            if not forward_only and not getattr(self, "_local_grad_checks_installed", False):
+                def local_grad_check(name):
+                    def check(grad):
+                        local = grad.to_local() if hasattr(grad, "to_local") else grad
+                        if not torch.isfinite(local).all().item():
+                            raise FloatingPointError(f"NONFINITE_LOCAL_GRAD {name} shape={tuple(local.shape)}")
+                        return grad
+                    return check
+                for name, parameter in self.module.named_parameters():
+                    if parameter.requires_grad:
+                        parameter.register_hook(local_grad_check(name))
+                def output_grad_check(name):
+                    def watch(module, args, output):
+                        def check(grad):
+                            local = grad.to_local() if hasattr(grad, "to_local") else grad
+                            if not torch.isfinite(local).all().item():
+                                raise FloatingPointError(f"NONFINITE_ACTIVATION_GRAD {name} shape={tuple(local.shape)}")
+                            return grad
+                        def visit(value):
+                            if isinstance(value, torch.Tensor) and value.requires_grad:
+                                value.register_hook(check)
+                            elif isinstance(value, (tuple, list)):
+                                for item in value:
+                                    visit(item)
+                            elif isinstance(value, dict):
+                                for item in value.values():
+                                    visit(item)
+                        visit(output)
+                    return watch
+                for name, module in self.module.named_modules():
+                    module.register_forward_hook(output_grad_check(name))
+                self._local_grad_checks_installed = True
+        # The reference V4.1 model chooses BF16 GEMMs and FP32-sensitive
+        # islands explicitly. Diagnose whether an enclosing autocast defeats
+        # those choices, without changing parameter or reduction dtypes.
+        if os.environ.get("VERL_DSV41_EXPLICIT_COMPUTE_DTYPES") != "1":
+            return super().forward_step(micro_batch, loss_function, forward_only)
+        had_dtype = hasattr(self, "_autocast_dtype")
+        previous_dtype = getattr(self, "_autocast_dtype", None)
+        self._autocast_dtype = torch.float32
+        try:
+            return super().forward_step(micro_batch, loss_function, forward_only)
+        finally:
+            if had_dtype:
+                self._autocast_dtype = previous_dtype
+            else:
+                del self._autocast_dtype
+
     # Fused expert parameters, packed over the global expert dimension.
     _FUSED_EXPERT_SUFFIXES = (".ffn.experts.gate_up_proj", ".ffn.experts.down_proj")
 
@@ -1128,8 +1426,59 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         # 该开关只影响 compute_log_prob 的前向走训练路径，CP=1 时不需要打开。
         inner = super().eval_mode(**kwargs)
         if os.getenv("MY_ENV_DSV41_CP_KEEP_TRAIN_MODE", "0") == "1":
-            return _KeepTrainFlagEvalCtx(inner, self.module)
+            inner = _KeepTrainFlagEvalCtx(inner, self.module)
+        if self.engine_config.forward_only and os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+            from contextlib import contextmanager
+
+            @contextmanager
+            def release_after_ref():
+                with inner as active:
+                    if os.environ.get("VERL_DSV41_REUSE_REF_DENSE") == "1":
+                        from verl.utils.dsv41_ref_residency import keep_dense_for_eval
+
+                        with keep_dense_for_eval(self.module):
+                            yield active
+                    else:
+                        yield active
+                self._release_host_backed_ref_copies()
+
+            return release_after_ref()
         return inner
+
+    def _release_host_backed_ref_copies(self):
+        # EFSDP=1 bypasses all-gather. FSDPTurbo keeps a separate device tensor
+        # in _unsharded_param for CPU-backed experts. Drop only this disposable
+        # copy after the entire no-grad Ref batch. wait_for_unshard recreates it.
+        from fsdp_turbo.distributed.fine_grained_fully_shard.param_group import FSDPParamGroup
+        from torch.distributed.fsdp._fully_shard._fully_shard import FSDPModule
+
+        torch.npu.synchronize()
+        before = torch.npu.memory_allocated()
+        count = released = 0
+        for module in self.module.modules():
+            if not isinstance(module, FSDPModule):
+                continue
+            group = module._get_fsdp_state()._fsdp_param_group
+            if not isinstance(group, FSDPParamGroup) or group.mesh_info.shard_mesh_size != 1:
+                continue
+            module.reshard()
+            for param in group.fsdp_params:
+                src = param._sharded_local_tensor
+                cached = getattr(param, "_unsharded_param", None)
+                if src.device.type != "cpu" or cached is None or cached.device.type != "npu":
+                    continue
+                if param.sharded_state.name != "SHARDED":
+                    raise RuntimeError("Ref copy still in use")
+                released += cached.numel() * cached.element_size() if not param.is_dtensor else (
+                    cached._local_tensor.numel() * cached.element_size()
+                )
+                count += 1
+                del param._unsharded_param
+                del cached
+        torch.npu.synchronize()
+        torch.npu.empty_cache()
+        print(f"[ref-cache-release] rank={dist.get_rank()} copies={count} local_bytes={released} "
+              f"before={before} after={torch.npu.memory_allocated()}", flush=True)
 
     def _export_param(self, name, param):
         """Stream fused expert parameters one EP shard at a time.
@@ -1191,9 +1540,13 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
             yield from self._export_local_experts(name, param)
             return
 
+        # narrow() on a CPU-offloaded DTensor may first redistribute it to
+        # Replicate, gathering the full expert tensor over Gloo before slicing.
+        # Move only the local shard first so redistribution uses the NPU backend.
+        device_param = param.to(get_device_id(), non_blocking=True)
         for first_expert_id in range(0, param.shape[0], local.shape[0]):
-            block_tensor = param.narrow(0, first_expert_id, local.shape[0])
-            materialized = block_tensor.to(get_device_id(), non_blocking=True).full_tensor()
+            block_tensor = device_param.narrow(0, first_expert_id, local.shape[0])
+            materialized = block_tensor.full_tensor()
             yield from split_fused_expert_tensor(name, materialized, first_expert_id=first_expert_id)
 
     def _export_local_experts(self, name, param):
@@ -1239,7 +1592,7 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         padded up to the compression-ratio multiple (even for real weights) and the model
         receives ``actual_seq_len``/``sfa_layout`` plus document-offset image spans.
         """
-        tnd_layout = os.environ.get("MY_ENV_DSV41_RL_SFA_LAYOUT", "BSND").upper()
+        tnd_layout = (self.engine_config.dsv41_sfa_layout or os.environ.get("MY_ENV_DSV41_RL_SFA_LAYOUT", "BSND")).upper()
         if tnd_layout not in ("BSND", "TND"):
             raise ValueError(f"MY_ENV_DSV41_RL_SFA_LAYOUT must be BSND or TND, got {tnd_layout!r}.")
         if tnd_layout == "TND":
@@ -1259,7 +1612,17 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         # micro-batch to its own longest valid sequence, so align here.
         images = model_inputs.get("images")
         if images is not None:
-            model_inputs["images"] = _normalize_dsv41_images(images)
+            images = _normalize_dsv41_images(images)
+            model_inputs["images"] = images
+        if images is not None and all(sample is None or len(sample) == 0 for sample in images):
+            # Text batches can carry batched empty VL placeholders from the agent loop.
+            # Keep the text-only model contract; never discard actual image spans.
+            token_types = model_inputs.get("token_types")
+            if token_types is not None and bool((token_types >= 0).any().item()):
+                raise ValueError("Image token spans were supplied without image inputs.")
+            model_inputs.pop("images", None)
+            model_inputs.pop("token_types", None)
+            images = None
         token_types = model_inputs.get("token_types")
         input_ids = model_inputs.get("input_ids")
         if token_types is not None and input_ids is not None:
@@ -1270,11 +1633,76 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
                 )
                 token_types = torch.cat([token_types, padding], dim=1)
             model_inputs["token_types"] = token_types[:, :seq_len]
+        if self.engine_config.dsv41_sfa_layout == "BSND":
+            model_inputs["sfa_layout"] = "BSND"
+        if self._aligned_bsnd and self._kv_cp_size > 1:
+            self._prepare_kv_cp_inputs(model_inputs)
+        if self._aligned_bsnd and os.environ.get("MY_ENV_DSV41_CHUNKED_LOGPROB") == "1":
+            from functools import partial
+            from verl.utils.dsv41_logprob import score_local_chunks
+            from verl.workers.rollout.utils import get_vision_placeholder_token_ids
+
+            temperature = micro_batch["temperature"]
+            unit = bool((temperature == 1).all().item()) if isinstance(temperature, torch.Tensor) else temperature == 1
+            unsupported = any(tu.get_non_tensor_data(micro_batch, key, default=False) for key in (
+                "use_fused_kernels", "calculate_entropy", "calculate_sum_pi_squared",
+                "distillation_use_topk", "distillation_only", "use_remove_padding",
+            ))
+            if (not unit or unsupported or self._kv_cp_size <= 1 or not output_args.get("chunked_logprob")
+                    or os.environ.get("VERL_DSV41_CP_LOCAL_SCORES") != "1"
+                    or os.environ.get("VERL_DSV41_V2_LOGPROBS") != "1"
+                    or os.environ.get("MY_ENV_DSV41_CP_GATHER_OUTPUT", "0") != "0"
+                    or micro_batch["input_ids"].size(0) != 1):
+                raise ValueError("Aligned chunk scoring requires one BSND CP-local sequence, raw V2 scores and T=1")
+            processor = getattr(self.model_config, "processor", None)
+            banned = get_vision_placeholder_token_ids(processor) if processor is not None else []
+            model_inputs["aligned_score_fn"] = partial(
+                score_local_chunks, labels=output_args["input_ids_rmpad_rolled"],
+                rank=self._parallel_state.get_kvallgather_rank(), size=self._kv_cp_size,
+                banned_ids=tuple(banned or ()), chunk_size=model_inputs.pop("logprob_chunk_size"),
+            )
+            for key in ("logprob_targets", "logprob_need_entropy", "logprob_temperature"):
+                model_inputs.pop(key)
+            output_args.pop("chunked_logprob")
+            output_args["aligned_chunk_scores"] = True
+        if os.environ.get("VERL_DSV41_INPUT_CONTRACT_AUDIT") == "1" and not getattr(self, "_input_contract_audited", False):
+            audit_images = model_inputs.get("images")
+            audit_types = model_inputs.get("token_types")
+            print("[dsv41-input-contract] " + json.dumps({
+                "rank": self.rank,
+                "images_type": type(audit_images).__name__,
+                "sample_lengths": None if audit_images is None else [len(x) if x is not None else None for x in audit_images],
+                "token_types_shape": None if audit_types is None else list(audit_types.shape),
+                "has_image_spans": None if audit_types is None else bool((audit_types >= 0).any().item()),
+                "sfa_layout": model_inputs.get("sfa_layout"),
+                "kv_cp_size": self._kv_cp_size,
+            }), flush=True)
+            self._input_contract_audited = True
         return model_inputs, output_args
 
+    def _prepare_kv_cp_inputs(self, model_inputs):
+        input_ids = model_inputs["input_ids"]
+        mask = model_inputs.get("attention_mask")
+        if mask is None:
+            mask = torch.ones_like(input_ids, dtype=torch.bool)
+        padding = -input_ids.shape[1] % self._kv_cp_alignment
+        pad_id = self.model_config.tokenizer.pad_token_id
+        model_inputs["input_ids"] = F.pad(input_ids, (0, padding), value=0 if pad_id is None else pad_id)
+        model_inputs["attention_mask"] = F.pad(mask, (0, padding), value=0)
+        token_types = model_inputs.get("token_types")
+        if token_types is not None:
+            model_inputs["token_types"] = F.pad(token_types, (0, padding), value=-1)
+        if model_inputs.get("images") is None:
+            rank = self._parallel_state.get_kvallgather_rank()
+            for name in ("input_ids", "attention_mask"):
+                model_inputs[name] = model_inputs[name].chunk(self._kv_cp_size, dim=1)[rank].contiguous()
+
     def _build_dsv41_module(self):
+        if self.engine_config.dsv41_skip_scratch_initialization and os.environ.get("VERL_DSV41_RANDOM_INIT") == "1":
+            raise ValueError("Skipping scratch initialization requires a complete pretrained checkpoint")
         # [1120 RL TND] 建模前再确认一次：vllm rollout 初始化可能重新前插 vendor 路径。
-        _disable_vllm_custom_opp_vendor()
+        if not self._aligned_bsnd:
+            _disable_vllm_custom_opp_vendor()
         from fsdp_turbo.models.deepseek.deepseek_v41 import (
             build_deepseek_v41_model,
             prepare_deepseek_v41_model_for_fsdp,
@@ -1308,6 +1736,8 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         if ops_override:
             ops_backend.update(json.loads(ops_override))
         training_model = build_deepseek_v41_model(
+            align_rollout_numerics=self._aligned_bsnd,
+            head_compute_dtype="bf16" if self._aligned_bsnd else "fp32",
             tokenizer=self.model_config.tokenizer,
             # [1030 rebase] 新 FSDPTurbo 的 host-offload engram 表默认在 meta 上构造，
             # 原 engram_meta_init 形参已移除，保留会 TypeError。
@@ -1338,6 +1768,9 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
             max_seq_len=self._dsv41_max_seq_len(),
             max_batch_size=self._dsv41_max_batch_size(),
         )
+        if self._aligned_bsnd and self._kv_cp_size > 1:
+            args = training_model.model_args
+            self._kv_cp_alignment = self._kv_cp_size * math.lcm(1, *(r for r in args.compress_ratios[:args.n_layers] if r > 1))
         if vision_enabled:
             # [2026-10-19 countbenchqa VL] The vision tower/aligner and the three
             # image-span delimiter vectors are not part of the FSDP plan (the
@@ -1364,6 +1797,7 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
             training_model,
             device=torch.accelerator.current_accelerator(),
             parameter_dtype=torch.bfloat16,
+            preserve_fp32_parameters=self._aligned_bsnd,
         )
 
         # [mem-debug 2026-10-09] The actor update plateaus at ~60 GB/card regardless of the
@@ -1414,7 +1848,30 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         return training_model
 
     def _build_fsdp_module(self, module):
+        from fsdp_turbo.distributed.fully_shard_parallel.fully_shard_parallel import get_ignored_modules
         from fsdp_turbo.fsdp_turbo import FSDPTurbo
+
+        # FP32 mHC/router/sink parameters must retain checkpoint precision.
+        # Shard child parameter owners first, so each FSDP group has one
+        # original dtype and the decoder group's direct mHC parameters stay FP32.
+        plan = self.fsdp_turbo_config.distributed.fsdp_plan
+        _, ignored_parameters = get_ignored_modules(module, plan)
+        if os.environ.get("VERL_DSV41_GROUP_BY_DTYPE") == "1":
+            from verl.utils.dsv41_shard_groups import dtype_boundaries
+
+            owners, boundaries = dtype_boundaries(module, ignored_parameters)
+            for name in boundaries:
+                plan.apply_modules.setdefault(name, {})
+            _log_rank0(f"FSDP dtype grouping: {owners} direct owners, {len(boundaries)} boundaries")
+        else:
+            for name, child in module.named_modules():
+                # Wrapping ignored children creates empty FSDP units. Device placement
+                # then treats their replicated CPU parameters as managed shards.
+                dtypes = {p.dtype for p in child.parameters(recurse=False) if p not in ignored_parameters}
+                if dtypes:
+                    if len(dtypes) != 1:
+                        raise ValueError(f"Mixed direct parameter dtypes in {name}: {dtypes}")
+                    plan.apply_modules.setdefault(name, {})
 
         # Metadata of the unsharded model, captured before FSDP-Turbo rewrites
         # parameters into (nested) DTensors: the loader needs global shapes/dtypes.
@@ -1426,6 +1883,12 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         engram_tables = host_offload_engram_tables(module)
         for checkpoint_name, _ in engram_tables:
             param_meta.pop(_MODEL_PREFIX + checkpoint_name, None)
+        if self.fsdp_turbo_config.memory.recompute:
+            from fsdp_turbo.models.deepseek.deepseek_v41.runtime import shared_attn
+
+            # Whole-layer replay must see this call's incoming cross-layer KV/index state.
+            for layer in module.model.layers:
+                layer._recompute_shared_state = vars(shared_attn)
         module = FSDPTurbo(self.fsdp_turbo_config, module).model
 
         offload_policy = None
@@ -1446,7 +1909,7 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
         _initialize_dsv41_model(
             module,
             device=torch.device("cpu") if offload_policy else torch.accelerator.current_accelerator(),
-            initialize_weights=True,
+            initialize_weights=not self.engine_config.dsv41_skip_scratch_initialization,
         )
 
         self._materialize_dsv41_parameters(module, param_meta, buffer_meta, offload_policy, engram_tables)
@@ -1692,7 +2155,7 @@ class FSDPTurboDSV41EngineWithLMHead(FSDPTurboEngineWithLMHead):
             )
             table.weight.requires_grad_(False)
             table._grad_keepalive = torch.zeros((), dtype=torch.float32, device=table._grad_keepalive.device)
-        del handles
+        handles.clear()
 
         # Within one EP replica the ranks must tile the checkpoint's row space exactly: a
         # gap silently zeroes a row range for *every* lookup, and an overlap feeds

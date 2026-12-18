@@ -20,21 +20,26 @@ import torch
 import torch.distributed as dist
 import torch.nn as nn
 import torch_npu
+from vllm import envs as vllm_envs
 from vllm.distributed.parallel_state import (
     get_dp_group,
     get_pcp_group,
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
 )
+from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.model_executor.layers.fused_moe import FusedMoEConfig
 from vllm.model_executor.models.utils import sequence_parallel_chunk
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX
 from vllm_ascend.lora.fused_moe import prepare_lora_indices
 from vllm_ascend.ops.fused_moe.dataclass.prepare_finalize import MoEPrepareOutput
 from vllm_ascend.ops.fused_moe.moe_utils import _pad_tokens_with_cat
 from vllm_ascend.quantization.quant_type import QuantType
 from vllm_ascend.quantization.utils import get_dynamic_mx_quant_scale_alg
+
+_DSV41_PACK_MAX_DECODE_ROWS = 32
 
 
 class PrepareAndFinalize(ABC):
@@ -394,6 +399,8 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):
             MoEPrepareOutput with global tensors.
         """
         if self._use_ep_sequence_parallel():
+            if self.moe_config.pcp_size > 1 and vllm_envs.VLLM_BATCH_INVARIANT and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE:
+                raise ValueError("DSV41 PCP slot combine requires the PCP-gathered token layout")
             return self._prepare_with_ep_group(hidden_states, router_logits, quant_type)
 
         return self._prepare_with_dp_group(hidden_states, router_logits, replace_allreduce)
@@ -458,9 +465,20 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):
                 hidden_states = nn.functional.pad(hidden_states, (0, 0, 0, pad_size))
                 router_logits = nn.functional.pad(router_logits, (0, 0, 0, pad_size))
 
-            # All-gather across DP group
-            hidden_states = self.moe_config.dp_group.all_gather(hidden_states, 0)
-            router_logits = self.moe_config.dp_group.all_gather(router_logits, 0)
+            if (
+                ascend_envs.VLLM_ASCEND_DSV41_PACK_DP_MOE_INPUTS
+                and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE
+                and self.moe_config.tp_size == self.moe_config.pcp_size == 1
+                and quant_type == QuantType.NONE
+                and 0 < max_tokens_across_dp <= _DSV41_PACK_MAX_DECODE_ROWS
+                and hidden_states.dtype == torch.bfloat16
+                and hidden_states.shape[-1] % 2 == 0
+                and router_logits.dtype == torch.float32
+            ):
+                hidden_states, router_logits = self._all_gather_dsv41_moe_inputs(hidden_states, router_logits)
+            else:
+                hidden_states = self.moe_config.dp_group.all_gather(hidden_states, 0)
+                router_logits = self.moe_config.dp_group.all_gather(router_logits, 0)
 
         if self.moe_config.pcp_size > 1:
             max_tokens_across_pcp = _EXTRA_CTX.max_tokens_across_pcp
@@ -487,6 +505,17 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):
             padded_hidden_states_shape=None,
             pertoken_scale=None,
         )
+
+    def _all_gather_dsv41_moe_inputs(
+        self, hidden_states: torch.Tensor, router_logits: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Transmit two BF16 values per word beside each FP32 routing word."""
+        hidden_words = hidden_states.contiguous().view(torch.int32)
+        router_words = router_logits.contiguous().view(torch.int32)
+        packet = torch.cat((hidden_words, router_words), dim=-1)
+        gathered = self.moe_config.dp_group.all_gather(packet, 0)
+        hidden, router = gathered.split((hidden_words.shape[-1], router_words.shape[-1]), dim=-1)
+        return hidden.contiguous().view(torch.bfloat16), router.contiguous().view(torch.float32)
 
     def all_gather_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         """Align token ids with the rows produced by :meth:`prepare`.
@@ -516,6 +545,34 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):
             input_ids = get_pcp_group().all_gather(input_ids, 0)
 
         return input_ids
+
+    def all_gather_dsv41_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Reuse the replicated token vector in this forward's DSV4.1 decoder.
+
+        All MoE layers get the same input-ID tensor from the decoder's loop.
+        Limit reuse to the DP-only row layout. A newly created forward context
+        starts a new gather, including a replay sub-batch with different IDs.
+        """
+        if (
+            self.moe_config.dp_size <= 1
+            or self.moe_config.pcp_size != 1
+            or self._use_ep_sequence_parallel()
+            or not is_forward_context_available()
+        ):
+            return self.all_gather_input_ids(input_ids.to(torch.int64))
+
+        context = get_forward_context()
+        key = "dsv41_dp_router_ids"
+        layout = (self.num_tokens, _EXTRA_CTX.max_tokens_across_dp)
+        cached = context.additional_kwargs.get(key)
+        if cached is not None:
+            prepare, original, original_layout, gathered = cached
+            if prepare is self and original is input_ids and original_layout == layout:
+                return gathered
+
+        gathered = self.all_gather_input_ids(input_ids.to(torch.int64))
+        context.additional_kwargs[key] = (self, input_ids, layout, gathered)
+        return gathered
 
     def finalize(
         self,
@@ -559,6 +616,9 @@ class PrepareAndFinalizeWithAllGather(PrepareAndFinalize):
         Returns:
             Tensor with shape [original_local_num_tokens, hidden_size]
         """
+        if vllm_envs.VLLM_BATCH_INVARIANT and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE:
+            valid_rows = self.num_tokens_pcp if self.moe_config.pcp_size > 1 else self.num_tokens
+            return hidden_states[:valid_rows]
         if self.moe_config.pcp_size > 1:
             hidden_states = get_pcp_group().reduce_scatter(hidden_states, dim=0)
             hidden_states = hidden_states[: self.num_tokens_pcp]

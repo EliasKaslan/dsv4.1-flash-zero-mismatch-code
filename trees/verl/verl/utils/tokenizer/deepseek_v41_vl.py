@@ -25,7 +25,10 @@ generated from.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -104,7 +107,85 @@ class DeepSeekV41VLProcessor:
         # encode_messages instead, so expose it only for code that probes for one.
         self.chat_template = None
 
+    def save_pretrained(self, save_directory):
+        """Persist tokenizer and native preprocessing metadata for checkpoints.
+
+        This facade is not a HuggingFace ProcessorMixin. Preserve its actual
+        model arguments explicitly; do not silently skip checkpoint metadata
+        or substitute a different image processor. Runtime resume still uses
+        the original model config and this adapter's construction function.
+        """
+        directory = Path(save_directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        model_args = dataclasses.asdict(self.model_args)
+        metadata = {
+            "processor_class": type(self).__name__,
+            "format_version": 1,
+            "thinking": self.thinking,
+            "image_placeholder": IMAGE_PLACEHOLDER,
+            "model_args": model_args,
+        }
+        # Serialize before delegating so unsupported argument types fail
+        # explicitly, rather than leaving a success-looking metadata record.
+        serialized = json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"
+        files = self.tokenizer.save_pretrained(str(directory))
+        path = directory / "deepseek_v41_processor.json"
+        path.write_text(serialized, encoding="utf-8")
+        return (*files, str(path))
+
     # ------------------------------------------------------------------ chat
+    @staticmethod
+    def process_multi_modal_info(messages):
+        """Decode original images; leave resizing to the native V4.1 processor.
+
+        The generic dataset loader uses Qwen's smart resize, which is not the
+        V4.1 image preprocessing contract. Geo3K supplies embedded local images.
+        """
+        import io
+        from pathlib import Path
+
+        from PIL import Image
+
+        images = []
+        for message in messages:
+            content = message.get("content", [])
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if part.get("type") in {"video", "audio"}:
+                    raise ValueError("DeepSeek-V4.1 native processor supports images, not video/audio")
+                if part.get("type") != "image":
+                    continue
+                image = part.get("image")
+                if image is None:
+                    image = part.get("bytes") or part.get("path")
+                if isinstance(image, Image.Image):
+                    images.append(image.convert("RGB"))
+                elif isinstance(image, bytes):
+                    with Image.open(io.BytesIO(image)) as decoded:
+                        images.append(decoded.convert("RGB"))
+                elif isinstance(image, (str, Path)) and "://" not in str(image):
+                    with Image.open(image) as decoded:
+                        images.append(decoded.convert("RGB"))
+                else:
+                    raise ValueError("DeepSeek-V4.1 requires decoded images, embedded bytes, or local image paths")
+        return images or None, None, None
+
+    def prepare_training_prompt(self, builder_inputs, images):
+        """Expand the compact engine prompt for the native training forward.
+
+        vLLM expands image placeholders itself. The trainer needs the expanded
+        IDs and image records in unpadded, per-sequence positions instead.
+        """
+        if "rendered_text" not in builder_inputs:
+            raise ValueError("DSV4.1 compact builder did not preserve its rendered prompt")
+        features = self(text=builder_inputs["rendered_text"], images=images, return_tensors="pt")
+        return features["input_ids"][0].tolist(), {
+            "token_types": features["token_types"],
+            "images": features["images"][0],
+            "positions_are_unpadded": True,
+        }
+
     def apply_chat_template(
         self,
         messages,
@@ -114,7 +195,8 @@ class DeepSeekV41VLProcessor:
         enable_thinking: bool | None = None,
         thinking: bool | None = None,
         drop_thinking: bool | None = None,
-        reasoning_effort: str | None = None,
+        reasoning_effort: str | int | None = None,
+        assistant_generation_prefix: str = "",
         tools=None,
         **kwargs,
     ):
@@ -144,6 +226,9 @@ class DeepSeekV41VLProcessor:
             add_default_bos_token=True,
             reasoning_effort=reasoning_effort,
         )
+        if assistant_generation_prefix and add_generation_prompt and rendered_messages:
+            if rendered_messages[-1]["role"] == "user":
+                text += assistant_generation_prefix
         if tokenize:
             return self.tokenizer.encode(text, add_special_tokens=False)
         return text

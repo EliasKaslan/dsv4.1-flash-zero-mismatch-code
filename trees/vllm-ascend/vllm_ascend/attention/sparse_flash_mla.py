@@ -43,7 +43,7 @@ def _drop_paged_kv_cu_seqlens(kwargs: dict[str, Any]) -> None:
     kwargs.pop("cu_seqlens_cmp_kv", None)
 
 
-def sparse_flash_mla_metadata(**kwargs):
+def sparse_flash_mla_metadata(*args, **kwargs):
     """Adapt existing DSA metadata kwargs to SparseFlashMla BF16 KV."""
     kwargs.pop("device", None)
     kwargs.pop("kv_quant_mode", None)
@@ -58,9 +58,12 @@ def sparse_flash_mla_metadata(**kwargs):
     if "max_seqlen_kv" in kwargs:
         kwargs["max_seqlen_ori_kv"] = kwargs.pop("max_seqlen_kv")
     _drop_paged_kv_cu_seqlens(kwargs)
+    # CANN 9.2 requires a positive ratio even when no compressed KV is supplied.
+    if not kwargs.get("cmp_ratio"):
+        kwargs["cmp_ratio"] = 1
     _add_compressed_kv_lengths(kwargs)
     _, metadata_op = _get_sparse_flash_mla_ops()
-    return metadata_op(**kwargs)
+    return metadata_op(*args, **kwargs)
 
 
 def _ensure_sinks(kwargs: dict[str, Any]) -> None:
@@ -93,6 +96,9 @@ def sparse_flash_mla(q: torch.Tensor, **kwargs):
     if "seqused_kv" in kwargs:
         kwargs["seqused_ori_kv"] = kwargs.pop("seqused_kv")
     _drop_paged_kv_cu_seqlens(kwargs)
+    # CANN 9.2 requires a positive ratio even when no compressed KV is supplied.
+    if not kwargs.get("cmp_ratio"):
+        kwargs["cmp_ratio"] = 1
     _add_compressed_kv_lengths(kwargs)
     _ensure_sinks(kwargs)
     attention_op, _ = _get_sparse_flash_mla_ops()

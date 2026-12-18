@@ -776,14 +776,16 @@ def test_hash_router_preserves_fp32_weights_and_explicit_input_ids(monkeypatch, 
         router._compute_routing(hidden_states, router_logits, torch.int32)
 
 
-@pytest.mark.parametrize("image_sentinel_lo", [129257, 129264])
+@pytest.mark.parametrize(("image_sentinel_lo", "image_sentinel_count"), [(129257, 5), (129264, 1)])
 @pytest.mark.parametrize("renormalize", [True, False])
-def test_vision_router_preserves_reference_routing_without_native_vision(monkeypatch, image_sentinel_lo, renormalize):
-    input_ids = torch.tensor([-1, image_sentinel_lo], dtype=torch.int32)
-    hidden_states = torch.randn(2, 4)
-    router_logits = torch.randn(2, 4, dtype=torch.float32)
-    text_bias = torch.randn(4, dtype=torch.float32)
-    bias_vl = torch.randn(4, dtype=torch.bfloat16)
+def test_vision_router_preserves_reference_routing_without_native_vision(
+    monkeypatch, image_sentinel_lo, image_sentinel_count, renormalize
+):
+    input_ids = torch.tensor([-1, image_sentinel_lo, image_sentinel_lo + 2], dtype=torch.int32)
+    hidden_states = torch.randn(3, 4)
+    router_logits = torch.zeros(3, 4, dtype=torch.float32)
+    text_bias = torch.tensor([3.0, 2.0, 1.0, 0.0])
+    bias_vl = text_bias.flip(0).bfloat16()
     prepare_finalize = SimpleNamespace(all_gather_input_ids=MagicMock(side_effect=lambda value: value))
     monkeypatch.setattr(
         fused_topk_router_module,
@@ -816,6 +818,7 @@ def test_vision_router_preserves_reference_routing_without_native_vision(monkeyp
         e_score_correction_bias=text_bias,
         bias_vl=bias_vl,
         image_sentinel_lo=image_sentinel_lo,
+        image_sentinel_count=image_sentinel_count,
         renormalize=renormalize,
         routed_scaling_factor=2.0,
     )
@@ -828,7 +831,7 @@ def test_vision_router_preserves_reference_routing_without_native_vision(monkeyp
     )
 
     scores = torch.nn.functional.softplus(router_logits).sqrt()
-    row_bias = torch.stack((text_bias, bias_vl.float()))
+    row_bias = torch.stack((text_bias, bias_vl.float(), bias_vl.float() if image_sentinel_count > 2 else text_bias))
     expected_ids = (scores + row_bias).topk(2, dim=-1).indices
     expected_weights = scores.gather(1, expected_ids)
     if renormalize:

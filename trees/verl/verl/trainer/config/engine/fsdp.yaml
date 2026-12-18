@@ -109,6 +109,12 @@ qat:
   # Path to vLLM quantization config JSON file
   quantization_config_path: null
 
+# Optional DSV4.1 SFA layout. TND requires one unpadded sequence per micro-batch.
+dsv41_sfa_layout: null
+
+# Skip temporary random parameter fills only when loading the complete DSV4.1 checkpoint.
+dsv41_skip_scratch_initialization: false
+
 turbo_config:
   distributed:
     fully_shard_parallel_size: 16

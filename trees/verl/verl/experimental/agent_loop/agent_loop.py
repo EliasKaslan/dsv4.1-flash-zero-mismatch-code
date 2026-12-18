@@ -85,6 +85,15 @@ class AgentLoopMetrics(BaseModel):
     num_preempted: int = -1  # -1 means not available
 
 
+def _trajectory_sampling_seed(base_seed: int, step: int, priority: int) -> int:
+    """Keep logical requests distinct independently of worker/DP assignment.
+
+    Global request priorities are assigned before worker chunking. Reserve 32
+    bits per step; supported rollout batches contain fewer than 2**32 requests.
+    """
+    return (int(base_seed) + (max(int(step), 0) << 32) + int(priority)) % (1 << 63)
+
+
 class AgentLoopOutput(BaseModel):
     """Agent loop output."""
 
@@ -190,7 +199,7 @@ class _InternalAgentLoopOutput(AgentLoopOutput):
     """Padded token ids corresponding to the teacher log probabilities."""
     routed_experts: Optional[torch.Tensor] = None
     """Padded routed experts for the total tokens."""
-    multi_modal_inputs: Optional[dict[str, torch.Tensor]] = None
+    multi_modal_inputs: Optional[dict[str, Any]] = None
     """Multi-modal inputs for processors (e.g. pixel_values, image_grid_thw, video_grid_thw)."""
     extra_fields: dict[str, Any] = {}
     """Extra fields for dynamic addition."""
@@ -301,7 +310,10 @@ class AgentLoopBase(ABC):
         multi_modal_data = {}
         if self.processor is not None:
             image_patch_size = getattr(getattr(self.processor, "image_processor", None), "patch_size", 14)
-            if hasattr(self.dataset_cls, "process_multi_modal_info"):
+            native_loader = getattr(self.processor, "process_multi_modal_info", None)
+            if native_loader is not None:
+                images, videos, audios = await self.loop.run_in_executor(None, lambda: native_loader(messages))
+            elif hasattr(self.dataset_cls, "process_multi_modal_info"):
                 images, videos, audios = await self.dataset_cls.process_multi_modal_info(
                     messages, image_patch_size=image_patch_size, config=self.data_config
                 )
@@ -648,6 +660,10 @@ class AgentLoopWorker:
             trace_this_sample = i in traced_indices
             kwargs = {k: v[i] for k, v in batch.non_tensor_batch.items() if k != "__do_sample__"}
             sample_sampling_params = dict(sampling_params)
+            if config.seed_per_request:
+                sample_sampling_params["seed"] = _trajectory_sampling_seed(
+                    config.seed, trajectory_info[i]["step"], kwargs["priority"]
+                )
             if not validate and per_sample_do_sample is not None and not bool(per_sample_do_sample[i]):
                 apply_greedy_sampling_params(sample_sampling_params)
             tasks.append(
@@ -955,7 +971,7 @@ class AgentLoopWorker:
         prompt_types = token_types[0]
         total = int(self.rollout_config.prompt_length) + int(self.rollout_config.response_length)
         left_pad = 0
-        if input_ids.dim() != 1:
+        if input_ids.dim() != 1 and not stored.get("positions_are_unpadded", False):
             left_pad = int(self.rollout_config.prompt_length) - int(prompt_types.numel())
             if left_pad < 0:
                 raise ValueError(

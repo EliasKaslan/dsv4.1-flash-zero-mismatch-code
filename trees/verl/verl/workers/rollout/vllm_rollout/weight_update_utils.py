@@ -25,7 +25,9 @@ def split_buffer_updates(
     Returns the parameter updates, the buffer updates, and the model's
     ``named_buffers`` map so callers can reuse it without re-iterating.
     """
-    named_buffers = dict(model.named_buffers())
+    named_buffers = vars(model).get("_dsv41_reload_buffers")
+    if named_buffers is None:
+        named_buffers = dict(model.named_buffers())
     param_updates, buffer_updates = [], []
     for name, tensor in weights:
         if name in named_buffers:

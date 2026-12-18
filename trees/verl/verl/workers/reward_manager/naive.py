@@ -160,7 +160,7 @@ class NaiveRewardManager(AbstractRewardManager):
                             "data_source": data_source,
                             "gt": str(ground_truth),
                             "response_len": int(valid_response_length),
-                            "score": float(score),
+                            "score": float(score["score"] if isinstance(score, dict) else score),
                             "prompt_tail": prompt_str[-300:],
                             "response_tail": response_str[-400:],
                         }, ensure_ascii=False) + "\n")

@@ -275,6 +275,8 @@ class FSDPEngineConfig(EngineConfig):
             within-budget micro-batch onto a single shape. Only read when ``pad_to_length=True``.
             default 1024
         qat (QATEngineConfig): QAT configuration, default disabled
+        dsv41_sfa_layout (Optional[str]): DSV4.1 attention layout. TND requires one
+            unpadded sequence without context parallelism. Native KV-AllGather uses BSND.
     """
 
     # ulysses_sequence_parallel_size is mutable for backward compatibility
@@ -300,9 +302,18 @@ class FSDPEngineConfig(EngineConfig):
     pad_to_length_bucket: int = 1024
     qat: QATEngineConfig = field(default_factory=QATEngineConfig)
     turbo_config: dict[str, Any] = field(default_factory=dict)
+    dsv41_sfa_layout: Optional[str] = None
+    dsv41_skip_scratch_initialization: bool = False
 
     def __post_init__(self):
         super().__post_init__()
+        if self.dsv41_sfa_layout not in (None, "TND", "BSND"):
+            raise ValueError("dsv41_sfa_layout must be None, TND or BSND")
+        # fsdp_turbo_dsv41 is a registered backend (engine/fsdp/fsdp_turbo_dsv41_impl.py
+        # @register backends, and trainer/config/engine/fsdp.yaml documents it). The GRPO
+        # actor path never hits this assert because ActorConfig.__post_init__ stamps the
+        # strategy via object.__setattr__ *after* validation; the SFT trainer builds the
+        # engine config directly from yaml, so the value must be legal here too.
         assert self.strategy in ["fsdp", "fsdp2", "fsdp_turbo", "fsdp_turbo_dsv41"], (
             f"strategy {self.strategy} not supported"
         )

@@ -72,6 +72,19 @@ def test_nonempty_components_and_exclusions_are_preserved(zeroer_factory):
         assert call.kwargs["static_forward_context"]["live"].kv_cache is tensor
 
 
+@pytest.mark.parametrize("cache_dtype,expected_components", [("auto", 4), ("mxfp8", 3)])
+def test_component_major_v41_slot_preserves_scale_policy(zeroer_factory, cache_dtype, expected_components):
+    cls, parent = zeroer_factory
+    components = tuple(torch.ones(4, 1, 1, 8) for _ in range(4))
+    slot = [components]
+    ctx = {"layer": SimpleNamespace(kv_cache=slot)}
+    cls(torch.device("cpu"), [_group(["layer"])], [1], ctx, 4, cache_dtype=cache_dtype)
+    assert parent.call_count == expected_components
+    for call, tensor in zip(parent.call_args_list, components):
+        assert call.kwargs["static_forward_context"]["layer"].kv_cache is tensor
+    assert ctx["layer"].kv_cache is slot
+
+
 def _group(names):
     @dataclass
     class Group:

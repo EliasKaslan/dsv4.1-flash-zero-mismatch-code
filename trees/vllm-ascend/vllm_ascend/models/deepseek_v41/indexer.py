@@ -7,17 +7,25 @@ import torch_npu
 from torch import nn
 from vllm.model_executor.layers.layernorm import RMSNorm
 from vllm.model_executor.layers.linear import ReplicatedLinear
+from vllm.triton_utils import HAS_TRITON
 
+from vllm_ascend import envs
 from vllm_ascend.attention.dsa_v41 import (
     DeepseekV41CacheLayer,
     scatter_cache_sk,
 )
 from vllm_ascend.device.device_op import DeviceOperator
+from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.models.deepseek_v41.cache_config import (
     make_folded_index_cache_spec,
     make_index_cache_spec,
     uses_a5_packed_cache,
 )
+from vllm_ascend.ops.dsv41_training_indexer import (
+    select_training_indexer,
+    select_training_indexer_decode_graph,
+)
+from vllm_ascend.ops.triton.dsv41_index_key_read import read_decode_keys_fp32
 from vllm_ascend.ops.triton.fold_indexer_cache import fold_indexer_cache_rows
 from vllm_ascend.ops.triton.prepare_indexer_indices import prepare_indexer_indices
 from vllm_ascend.ops.triton.quantize_indexer_query import quantize_indexer_query
@@ -48,11 +56,28 @@ class DeepseekV41Indexer(nn.Module):
         super().__init__()
         self.owns_k = owns_k
         self.packed_cache_ops = DeviceOperator.get_dsv41_packed_cache_ops()
+        self.training_indexer = envs.VLLM_ASCEND_DSV41_TRAINING_INDEXER
+        if self.training_indexer and not envs.VLLM_ASCEND_DSV41_BF16_CACHE:
+            raise ValueError("Training indexer requires VLLM_ASCEND_DSV41_BF16_CACHE=1")
+        self.read_decode_keys_fp32 = (
+            read_decode_keys_fp32
+            if self.training_indexer and HAS_TRITON and envs.VLLM_ASCEND_DSV41_FUSED_INDEX_KEY_READ
+            and get_current_hardware_profile().supports(HardwareCapability.DSV41_PACKED_CACHE)
+            else None
+        )
         self.compress_ratio = compress_ratio
         self.n_heads = int(config.index_n_heads)
         self.width = int(config.index_head_dim)
         self.rope_width = int(config.qk_rope_head_dim)
         self.index_topk = int(config.index_topk)
+        self.max_index_cache_tokens = max(1, vllm_config.model_config.max_model_len // compress_ratio)
+        self.candidate_capacity = int(config.candidate_topk_blocks)
+        if self.training_indexer and envs.VLLM_ASCEND_DSV41_COMPACT_INDEX_CANDIDATES:
+            # All source/consumer layers need the same width. Compression can
+            # only shrink the key prefix, so bound it by the uncompressed limit.
+            block_size = int(config.candidate_block_size)
+            max_blocks = (vllm_config.model_config.max_model_len + block_size - 1) // block_size
+            self.candidate_capacity = min(self.candidate_capacity, max_blocks)
         self.softmax_scale = self.width**-0.5
         self.weights_scale = self.softmax_scale * self.n_heads**-0.5
         self.wq_b = ReplicatedLinear(
@@ -111,6 +136,9 @@ class DeepseekV41Indexer(nn.Module):
         DeviceOperator.apply_partial_rotary_inplace(key, cos, sin, start=self.width - self.rope_width, end=self.width)
         key = key.squeeze(1)
         k_cache, scale_cache = self.k_cache.kv_cache[0]
+        if self.training_indexer:
+            scatter_cache_sk(k_cache, slots, key)
+            return
         if self.packed_cache_ops is not None:
             self.packed_cache_ops.write_index_cache((k_cache, scale_cache), slots, key)
             if self.k_cache_folded is not None:
@@ -171,7 +199,11 @@ class DeepseekV41Indexer(nn.Module):
         DeviceOperator.apply_partial_rotary_inplace(query, cos, sin, start=self.width - self.rope_width, end=self.width)
 
     def project_weights(self, hidden_states):
-        return self._output(self.weights_proj, hidden_states).float() * self.weights_scale
+        weights = self._output(self.weights_proj, hidden_states)
+        # Native training multiplies before converting BF16 weights to FP32.
+        if self.training_indexer:
+            return weights * self.weights_scale
+        return weights.float() * self.weights_scale
 
     def quantize_query(self, query):
         if self.packed_cache_ops is not None:
@@ -214,7 +246,12 @@ class DeepseekV41Indexer(nn.Module):
             if is_candidate_source:
                 candidates = torch.full(candidate_shape, -1, dtype=torch.int32, device=query.device)
             return selected, candidates
-        if source_metadata.max_cache_seq_len == 0:
+        # Graph warmup may advertise NONE inside an outer captured stream.
+        # Select by the decode layout, not the framework's runtime-mode label.
+        # The same fixed-capacity math is also valid for eager single-query
+        # requests, and never reads device cache lengths back to the host.
+        decode_graph = self.training_indexer and source_metadata.max_query_len == 1
+        if source_metadata.max_cache_seq_len == 0 and not decode_graph:
             if indices_output is not None:
                 indices_output.fill_(-1)
             if topk_lengths is not None:
@@ -229,6 +266,60 @@ class DeepseekV41Indexer(nn.Module):
             if is_candidate_source:
                 candidates = torch.full(candidate_shape, -1, dtype=torch.int32, device=query.device)
             return selected, candidates
+
+        if self.training_indexer:
+            if source_cache[0].dtype != torch.bfloat16:
+                raise ValueError("Training indexer received a non-BF16 key cache")
+            wait_for_device_metadata(DeviceMetadataStage.INDEXER, id(source_metadata.qli_metadata))
+            selection_kwargs = dict(
+                compress_ratio=self.compress_ratio,
+                topk=topk,
+                is_candidate_source=is_candidate_source,
+                uses_candidate_filter=uses_candidate_filter,
+                candidate_topk_blocks=candidate_topk_blocks,
+                candidate_block_size=candidate_block_size,
+                candidates=candidates,
+            )
+            if decode_graph:
+                if source_metadata.max_query_len != 1:
+                    raise ValueError("Training indexer FULL graph requires one decode token per request")
+                selected, candidate_out = select_training_indexer_decode_graph(
+                    query,
+                    weights,
+                    positions,
+                    source_cache[0],
+                    source_metadata.block_table,
+                    source_metadata.cache_seq_lens,
+                    max_cache_tokens=self.max_index_cache_tokens,
+                    read_decode_keys_fp32=self.read_decode_keys_fp32,
+                    **selection_kwargs,
+                )
+            else:
+                num_reqs = source_metadata.num_reqs
+                starts = source_metadata.query_start_loc_cpu
+                if starts is None:
+                    starts = source_metadata.query_start_loc.cpu()
+                lengths = source_metadata.cache_seq_lens[:num_reqs].cpu().tolist()
+                selected, candidate_out = select_training_indexer(
+                    query,
+                    weights,
+                    positions,
+                    source_cache[0],
+                    source_metadata.block_table,
+                    starts[: num_reqs + 1].tolist(),
+                    lengths,
+                    **selection_kwargs,
+                )
+            if topk_lengths is not None:
+                topk_lengths.view(-1)[: query.shape[0]].copy_((selected >= 0).sum(-1, dtype=torch.int32))
+            if is_candidate_source and candidate_lengths is not None:
+                candidate_lengths.view(-1)[: query.shape[0]].copy_(
+                    (candidate_out[:, 0] >= 0).sum(-1, dtype=torch.int32)
+                )
+            if indices_output is not None:
+                indices_output.copy_(selected)
+                selected = indices_output
+            return selected, candidate_out
 
         if self.packed_cache_ops is not None:
             return self.packed_cache_ops.run_a5_indexer(

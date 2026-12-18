@@ -120,6 +120,9 @@ class FSDPState(PyTorchFSDPState):
         state in the group has a corresponding initialized FSDPCommContext.
         """
 
+        # A list-wrapped unit shares one state across its leaves. Torch walks
+        # modules, so process that state once during initialization and cleanup.
+        self._state_ctx.all_states[:] = list(dict.fromkeys(self._state_ctx.all_states))
         self._comm_ctx.lazy_init(self._device)
         if not hasattr(self, "global_comm_ctx"):
             self.global_comm_ctx = [self._comm_ctx]

@@ -241,7 +241,10 @@ def entropy_from_logits(logits: torch.Tensor) -> torch.Tensor:
         torch.Tensor: Entropy values with shape (...,), one per distribution.
     """
     pd = torch.nn.functional.softmax(logits, dim=-1)
-    entropy = torch.logsumexp(logits, dim=-1) - torch.sum(pd * logits, dim=-1)
+    # Forbidden vocabulary entries have probability zero. Their contribution
+    # is zero, rather than the NaN produced by 0 * -inf. Keep NaN/+inf invalid.
+    weighted_logits = logits.masked_fill(torch.isneginf(logits), 0)
+    entropy = torch.logsumexp(logits, dim=-1) - torch.sum(pd * weighted_logits, dim=-1)
     return entropy
 
 
@@ -264,8 +267,7 @@ def entropy_from_logits_with_chunking(logits: torch.Tensor, chunk_size: int = 20
     entropy = torch.zeros(logits.shape[0], device=logits.device)
     for i in range(0, logits.shape[0], chunk_size):
         logits_chunk = logits[i : i + chunk_size].float()
-        pd_chunk = torch.nn.functional.softmax(logits_chunk, dim=-1)
-        entropy_chunk = torch.logsumexp(logits_chunk, dim=-1) - torch.sum(pd_chunk * logits_chunk, dim=-1)
+        entropy_chunk = entropy_from_logits(logits_chunk)
         entropy[i : i + chunk_size] = entropy_chunk
     return entropy
 

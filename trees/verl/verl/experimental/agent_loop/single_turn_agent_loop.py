@@ -58,6 +58,12 @@ class SingleTurnAgentLoop(AgentLoopBase):
             audios=audios,
             mm_inputs_out=mm_inputs,
         )
+        trainer_prompt_ids, trainer_mm_inputs = prompt_ids, None
+        prepare_training_prompt = getattr(self.processor, "prepare_training_prompt", None)
+        if prepare_training_prompt is not None:
+            trainer_prompt_ids, trainer_mm_inputs = prepare_training_prompt(mm_inputs, images)
+            if len(trainer_prompt_ids) > self.prompt_length:
+                raise ValueError("Expanded training image prompt exceeds the configured prompt length")
 
         # Capture the processor features so SGLang can be handed the video (see
         # AgentLoopBase.build_sglang_video_payload); without this they are computed and dropped.
@@ -82,7 +88,7 @@ class SingleTurnAgentLoop(AgentLoopBase):
             metrics["num_preempted"] = output.num_preempted if output.num_preempted is not None else -1
 
         merge_result, response_mask, response_logprobs = await self.ct_merge_assistant_token(
-            prompt_ids,
+            trainer_prompt_ids,
             output.token_ids,
             [],
             [] if output.log_probs else None,
@@ -102,6 +108,7 @@ class SingleTurnAgentLoop(AgentLoopBase):
                 else None
             ),
             multi_modal_data=multi_modal_data,
+            multi_modal_inputs=trainer_mm_inputs,
             mm_processor_kwargs=mm_processor_kwargs,
             mm_processor_output=mm_processor_output,
             num_turns=2,

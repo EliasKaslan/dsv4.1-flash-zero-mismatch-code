@@ -79,20 +79,34 @@ def dispatch_preprocess(
         .to(torch.device("cpu"), non_blocking=True)
     )
     # [EP, local_E] --> [EP]
-    output_splits = num_global_tokens_per_local_expert.sum(axis=-1).to(torch.device("cpu"), non_blocking=True)
+    # Both split lists are read by the host before launching the all-to-all.
+    # Wait for both copies on this stream even when the local expert shard is empty.
+    output_splits = num_global_tokens_per_local_expert.sum(axis=-1).cpu()
     # [EP, local_E] --> [E*select]
     global_indices = torch.repeat_interleave(expert_ids_per_ep_rank, num_global_tokens_per_local_expert.ravel())
     push_dispatch_splits(expert_module, (num_global_tokens_per_expert, input_split, output_splits))
     return (num_tokens_per_local_expert, global_indices), (input_split, output_splits)
 
 
-def alltoall_dispatch(ep_group, hidden_states, top_k_index, indices, split_sizes, fused):
+def alltoall_dispatch(
+    ep_group: torch.distributed.ProcessGroup,
+    hidden_states: torch.Tensor,
+    top_k_index: torch.Tensor,
+    indices: tuple[torch.Tensor, torch.Tensor],
+    split_sizes: tuple[torch.Tensor, torch.Tensor],
+    fused: bool,
+) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    """Send source routes to expert owners and return expert rows with both inverse permutation maps."""
     local_indices, global_indices = indices
     input_split, output_splits = split_sizes
 
-    hidden_states, unpermute_indices1 = permute(hidden_states, top_k_index, use_eager=not fused)
+    hidden_states, unpermute_indices1 = permute(
+        hidden_states, top_k_index, use_eager=not fused or top_k_index.numel() == 0
+    )
     hidden_states = all_to_all_single_autograd(hidden_states, output_splits.tolist(), input_split.tolist(), ep_group)
-    hidden_states, unpermute_indices2 = permute(hidden_states, global_indices, use_eager=not fused)
+    hidden_states, unpermute_indices2 = permute(
+        hidden_states, global_indices, use_eager=not fused or global_indices.numel() == 0
+    )
 
     return hidden_states, (unpermute_indices1, unpermute_indices2)
 
@@ -181,12 +195,24 @@ def experts_computation(
     return grouped_matmul(intermediate_activations, split_list, down_weights, use_eager=not fused)
 
 
-def alltoall_combine(ep_group, hidden_states, top_k_weights, unpermute_indices, split_sizes, fused):
+def alltoall_combine(
+    ep_group: torch.distributed.ProcessGroup,
+    hidden_states: torch.Tensor,
+    top_k_weights: torch.Tensor,
+    unpermute_indices: tuple[torch.Tensor, torch.Tensor],
+    split_sizes: tuple[torch.Tensor, torch.Tensor],
+    fused: bool,
+) -> torch.Tensor:
+    """Return expert rows to their sources, then reduce the routes with the source token's weights."""
     unpermute_indices1, unpermute_indices2 = unpermute_indices
     input_split, output_splits = split_sizes
-    hidden_states = unpermute(hidden_states, unpermute_indices2, use_eager=not fused)
+    hidden_states = unpermute(hidden_states, unpermute_indices2, use_eager=not fused or unpermute_indices2.numel() == 0)
     hidden_states = all_to_all_single_autograd(hidden_states, input_split.tolist(), output_splits.tolist(), ep_group)
-    hidden_states = unpermute(hidden_states, unpermute_indices1, top_k_weights, use_eager=not fused)
+    # The source can receive routed values even when none of its own experts ran.
+    # Preserve the source-side weighted reduction and its accumulation precision.
+    hidden_states = unpermute(
+        hidden_states, unpermute_indices1, top_k_weights, use_eager=not fused or unpermute_indices1.numel() == 0
+    )
     return hidden_states
 
 
@@ -194,19 +220,20 @@ def all2all_experts_forward_fn(
     hidden_states: torch.Tensor,
     top_k_index: torch.Tensor,
     top_k_weights: torch.Tensor,
-    weights: torch.Tensor,
+    weights: tuple[torch.Tensor, torch.Tensor],
     num_global_experts: int,
-    expert_ids_per_ep_rank: list[int],
+    expert_ids_per_ep_rank: torch.Tensor,
     ep_group: torch.distributed.ProcessGroup,
     fused: bool,
     act_fn: Optional[Callable] = None,
     act_limit: Optional[float] = None,
     act_alpha: Optional[float] = None,
     ep_balance_strategy=None,
-    quant_config=None,
-    expert_module=None,
-    **kwargs,
-):
+    quant_config: Optional[AOBaseConfig] = None,
+    expert_module: torch.nn.Module | None = None,
+    **kwargs: object,
+) -> torch.Tensor:
+    """Run routed expert projections across the EP group and return one weighted output per source token."""
     gate_up_weights, down_weights = weights
 
     if ep_balance_strategy is not None:
@@ -216,9 +243,6 @@ def all2all_experts_forward_fn(
         permute_indices, split_sizes = dispatch_preprocess(
             ep_group, top_k_index, num_global_experts, expert_ids_per_ep_rank, expert_module
         )
-
-    if fused and (permute_indices[0] == 0).all():
-        fused = False
 
     # AllToAll dispatch --> MLP computation --> AllToAll combine
     hidden_states, unpermute_indices = alltoall_dispatch(

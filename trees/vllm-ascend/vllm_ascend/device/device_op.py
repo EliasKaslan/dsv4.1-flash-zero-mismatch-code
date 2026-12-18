@@ -25,6 +25,7 @@ import torch.nn.functional as F
 import torch_npu
 from vllm.triton_utils import HAS_TRITON
 
+import vllm_ascend.envs as ascend_envs
 from vllm_ascend.device import utils as device_utils
 from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, HardwareCapability, get_current_hardware_profile
 from vllm_ascend.device.paged_mla_cache_read import try_load_strided_mla_cache
@@ -77,6 +78,26 @@ class BaseDeviceAdaptor:
         """Adapt rank and inverse-RoPE arguments without copying the destination."""
         work = x.unsqueeze(-2) if x.ndim == 2 else x
         work = work.unsqueeze(1) if work.ndim == 3 else work
+        if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_ROPE:
+            if (ascend_envs.VLLM_ASCEND_DSV41_FUSED_TRAINING_ROPE and HAS_TRITON
+                    and work.ndim == 4 and work.size(1) == 1 and work.dtype == torch.bfloat16
+                    and work.stride(-1) == 1 and 0 <= start < end <= work.size(-1)
+                    and (end - start) % 2 == 0
+                    and cos.shape == sin.shape == (work.size(0), 1, 1, end - start)
+                    and cos.stride(-1) == sin.stride(-1) == 1):
+                from vllm_ascend.ops.triton.dsv41_training_rope import rotate_bsnd_inplace
+
+                rotate_bsnd_inplace(work, cos, sin, start, end, inverse)
+                return x
+            value = work[..., start:end].float()
+            c, s = cos[..., ::2].float(), sin[..., ::2].float()
+            if inverse:
+                s = -s
+            left, right = value[..., ::2], value[..., 1::2]
+            real = left * c - right * s
+            imag = right * c + left * s
+            work[..., start:end].copy_(torch.stack((real, imag), dim=-1).flatten(-2).to(x.dtype))
+            return x
         supports_negate_sin = get_current_hardware_profile().supports(
             HardwareCapability.INPLACE_PARTIAL_ROTARY_MUL_NEGATE_SIN
         )
@@ -1063,7 +1084,9 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
         return ACL_HOST_REG_MAPPED
 
     @staticmethod
-    def get_dsv41_packed_cache_ops() -> type["MixedQuantPackedCacheOps"]:
+    def get_dsv41_packed_cache_ops() -> type["MixedQuantPackedCacheOps"] | None:
+        if ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE:
+            return None
         from vllm_ascend.models.deepseek_v41.mixed_quant_attention import MixedQuantPackedCacheOps
 
         return MixedQuantPackedCacheOps
@@ -1506,6 +1529,13 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
             min=-swiglu_limit,
             max=swiglu_limit,
         )
+        if (
+            os.environ.get("VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE") == "1"
+            and swiglu_alpha == 1.0
+            and swiglu_beta == 0.0
+        ):
+            # Match the native training kernel's single BF16 rounding.
+            return torch_npu.npu_swiglu(torch.cat((gate, up), dim=-1), dim=-1)
         return gate * torch.sigmoid(swiglu_alpha * gate) * (up + swiglu_beta)
 
     @staticmethod

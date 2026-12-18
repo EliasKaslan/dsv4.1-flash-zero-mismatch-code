@@ -177,6 +177,7 @@ class ParallelHead(nn.Linear):
         full_logits: bool = False,
         *,
         logprob_targets: torch.Tensor | None = None,
+        aligned_score_fn=None,
         logprob_chunk_size: int = 512,
         logprob_need_entropy: bool = False,
         logprob_temperature: torch.Tensor | None = None,
@@ -190,6 +191,14 @@ class ParallelHead(nn.Linear):
         :mod:`fsdp_turbo.memory.chunk_loss.chunked_logprob`.  The default path is
         unchanged and still returns the full logits.
         """
+        if aligned_score_fn is not None:
+            # Keep the projection inside the FSDP-managed forward, including recomputation.
+            if logprob_targets is not None or full_logits:
+                raise ValueError("Conflicting head outputs")
+            weight = self.weight.to_local() if isinstance(self.weight, DTensor) else self.weight
+            if weight.shape != (self.out_features, x.shape[-1]):
+                raise RuntimeError("Local CP scoring requires the unsharded vocabulary matrix")
+            return aligned_score_fn(x, weight, self.compute_dtype)
         if logprob_targets is not None:
             from fsdp_turbo.memory.chunk_loss.chunked_logprob import chunked_logprob_entropy
 
@@ -261,20 +270,31 @@ class Gate(nn.Module):
         self.score_func = args.score_func
         self.gate_temp = args.gate_temp
         self.norm_topk_prob = args.norm_topk_prob
+        self.align_rollout_numerics = args.align_rollout_numerics
         self.route_scale = args.route_scale
-        self.weight = nn.Parameter(torch.empty(n_routed_experts, args.dim))
+        self.weight = nn.Parameter(torch.empty(n_routed_experts, args.dim, dtype=torch.float32 if args.align_rollout_numerics else None))
         self.bias = nn.Parameter(torch.empty(n_routed_experts, dtype=torch.float32))
         self.bias_vl = nn.Parameter(torch.empty(n_routed_experts, dtype=torch.float32)) if args.vision_enabled else None
 
     def forward(self, x: torch.Tensor, image_mask: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """x: [n, dim]; image_mask: [n] bool, True for tokens inside an image span."""
+        """Return unscaled top-k weights and ids; image_mask marks image-span tokens."""
         scores = linear(x.float(), self.weight.float()) / self.gate_temp
         if self.score_func == "softmax":
             scores = scores.softmax(dim=-1)
         elif self.score_func == "sigmoid":
             scores = scores.sigmoid()
         else:
-            scores = F.softplus(scores).sqrt()
+            if self.align_rollout_numerics:
+                # log1p avoids NPU softplus cancellation for negative router logits.
+                # Both inactive branches stay finite so zero upstream gradients stay zero.
+                regular = torch.log1p(scores.clamp(-20, 20).exp()).sqrt()
+                scores = torch.where(
+                    scores < -20,
+                    (scores.clamp_max(-20) * 0.5).exp(),
+                    torch.where(scores > 20, scores.clamp_min(20).sqrt(), regular),
+                )
+            else:
+                scores = F.softplus(scores).sqrt()
         bias = self.bias
         if image_mask is not None and self.bias_vl is not None:
             bias = torch.where(image_mask.unsqueeze(-1), self.bias_vl, bias)
@@ -283,7 +303,8 @@ class Gate(nn.Module):
         weights = scores.gather(1, indices)
         if self.norm_topk_prob and self.topk > 1:
             weights /= weights.sum(dim=-1, keepdim=True) + 1e-20  # not norm_eps, matches training
-        weights *= self.route_scale
+        if not self.align_rollout_numerics:
+            weights = weights * self.route_scale
         return weights, indices
 
 
@@ -329,11 +350,13 @@ class MoE(nn.Module):
         self.n_routed_experts = n_routed_experts
         self.n_activated_experts = n_activated_experts
         self.gate = Gate(layer_id, args)
+        self.post_combine_scale = args.route_scale if args.align_rollout_numerics else None
         self.experts = self.experts_cls(
             num_experts=n_routed_experts,
             hidden_size=args.dim,
             intermediate_size=args.moe_inter_dim,
             dtype=None,
+            device="meta" if args.align_rollout_numerics else None,
             swiglu_limit=args.swiglu_limit,
             use_fused_clipped_swiglu=args.use_fused_clipped_swiglu,
         )
@@ -357,6 +380,8 @@ class MoE(nn.Module):
         x = x.view(-1, self.dim)
         weights, indices = self.gate(x, None if image_mask is None else image_mask.flatten())
         routed_output = self.experts(x, indices, weights)
+        if self.post_combine_scale is not None:
+            routed_output = routed_output.float() * self.post_combine_scale
         # Match the reference accumulation: routed experts are accumulated in
         # FP32, the shared expert is added in FP32, and only the complete MoE
         # result is converted back to the residual-stream dtype.
@@ -405,6 +430,8 @@ class SharedExpertOverlapMoE(MoE):
                 shared_output = self.shared_experts(x)
 
         routed_output = self.experts(x, indices, weights, dispatch_overlap=compute_shared)
+        if self.post_combine_scale is not None:
+            routed_output = routed_output.float() * self.post_combine_scale
         if shared_output is None:
             raise RuntimeError("The expert dispatcher did not execute the shared-expert callback")
         output = routed_output.float() + shared_output.float()

@@ -182,8 +182,16 @@ class DistProfiler:
         return self._enable
 
     def check_this_rank(self):
-        """Return whether current rank should perform profiling."""
-        return self._this_rank
+        """Check rank selection and the currently bound physical NPU."""
+        if not self._this_rank:
+            return False
+        node_ip = getattr(self.config, "target_node_ip", None)
+        device = getattr(self.config, "target_physical_device", None)
+        if node_ip is None and device is None:
+            return True
+        from verl.utils.profiler.npu_target import matches_npu_profile_target
+
+        return matches_npu_profile_target(node_ip, device)
 
     def check_this_step(self):
         """Return whether current global step is marked for profiling."""

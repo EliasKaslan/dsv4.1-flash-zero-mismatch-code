@@ -13,6 +13,7 @@
 # limitations under the License.
 # Copyright (c) 2024 Meta Inc.
 import logging
+import os
 from typing import Set, List, Any, Optional
 
 import torch
@@ -51,6 +52,15 @@ def fully_shard_parallel_modules(
     strategy = get_fsdp_strategy(fsdp_plan.fsdp_implementation)
     fully_shard_fn = strategy.get_unified_fully_shard_fn()
 
+    packed = {}
+    if os.environ.get("VERL_DSV41_PACK_FSDP_LEAVES") == "1" and fsdp_plan.fsdp_implementation == "custom" and not fsdp_plan.cpu_offload:
+        packed = _pack_leaf_units(fsdp_modules, hook_modules, ignored_params)
+        for siblings in packed.values():
+            for sibling in siblings[1:]:
+                del fsdp_modules[sibling]
+        print_rank(logger.info, f"[FSDP2] packed {sum(map(len, packed.values()))} leaves into "
+                   f"{len(packed)} units, {len(fsdp_modules)} dense units remain")
+
     for module, plan in fsdp_modules.items():
         module_config = config.copy()
         module_config.update(plan)
@@ -65,7 +75,7 @@ def fully_shard_parallel_modules(
                 cast_forward_inputs=policy.cast_forward_inputs,
             )
         hook_module = find_hook_module(module, hook_modules)
-        fully_shard_fn(module, hook_module=hook_module, **module_config)
+        fully_shard_fn(packed.get(module, module), hook_module=hook_module, **module_config)
     fully_shard_fn(model, **config)
     if ignored_modules and fsdp_mesh.device_type != "cpu":
         device = torch.device(f"{fsdp_mesh.device_type}:{torch.accelerator.current_device_index()}")
@@ -344,7 +354,7 @@ def get_offload_policy(fsdp_plan: FSDPPlanConfig):
 
 def get_fsdp_modules(model: torch.nn.Module, fsdp_plan: FSDPPlanConfig, ignored_modules: Set[str]) -> dict[Any, Any]:
     fsdp_modules = {}
-    for name, module in model.named_modules():
+    for name, module in _post_order_traverse(model):
         for pattern, plan in fsdp_plan.apply_modules.items():
             if module_name_match(pattern, name) and name not in ignored_modules:
                 print_rank(logger.debug, f'[FSDP2]: Apply fsdp2 to module <{name}>')
@@ -416,3 +426,30 @@ def get_ignored_modules(model: torch.nn.Module, fsdp_plan: FSDPPlanConfig):
                 ignored_modules.add(name)
                 ignored_params.update(list(module.parameters(recurse=True)))
     return ignored_modules, ignored_params
+
+def _pack_leaf_units(units, hooks, ignored):
+    """Batch disjoint leaves only when their hook and storage dtype coincide.
+
+    The first leaf represents the shared FSDP state in the prefetch plan.
+    No parent is moved ahead of a child. Custom per-module plans, tied
+    parameters, expert units and separately executed heads stay independent.
+    """
+    from collections import Counter, defaultdict
+
+    counts = Counter(id(p) for m in units for p in m.parameters(recurse=False))
+    buckets = defaultdict(list)
+    for module, plan in units.items():
+        if plan or any(True for _ in module.children()) or isinstance(module, FSDPModule):
+            continue
+        if getattr(module, "_fsdp_turbo_chunk_loss_head", False):
+            continue
+        hook = find_hook_module(module, hooks)
+        if hook is None or hook is module:
+            continue
+        params = [p for p in module.parameters(recurse=False) if p not in ignored]
+        if not params or any(counts[id(p)] != 1 for p in params):
+            continue
+        kinds = {(p.dtype, p.requires_grad) for p in params}
+        if len(kinds) == 1:
+            buckets[(hook, next(iter(kinds)))].append(module)
+    return {members[0]: members for members in buckets.values() if len(members) > 1}

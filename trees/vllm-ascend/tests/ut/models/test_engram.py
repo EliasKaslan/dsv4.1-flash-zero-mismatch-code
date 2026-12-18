@@ -151,11 +151,14 @@ def test_preparation_overlap_supports_dp_tp_and_checks_runtime(monkeypatch, enab
     assert model_module.DeepseekV41Model._can_overlap_engram_preparation(model) is expected
 
 
-def test_bf16_gate_without_rotation():
+@pytest.mark.parametrize("training_gate", [False, True])
+def test_bf16_gate_without_rotation(training_gate, monkeypatch):
     hidden = torch.ones(2, 4, 64, dtype=torch.bfloat16)
     value = torch.full((2, 64), 0.25, dtype=torch.bfloat16)
     mask = torch.tensor([True, False])
-    result = engram_gate(hidden, hidden * 2, value, torch.ones(4, 64), None, mask, 1e-20)
+    if training_gate:
+        monkeypatch.setattr(torch.Tensor, "sum", Mock(side_effect=AssertionError("serving reduction used")))
+    result = engram_gate(hidden, hidden * 2, value, torch.ones(4, 64), None, mask, 1e-20, training_gate)
     # Normalized dot is sqrt(64) = 8; the gate applies signed sqrt, then sigmoid.
     expected = (1 + 0.25 * torch.sigmoid(torch.tensor(8.0).sqrt())).bfloat16()
     assert torch.all(result[0] == expected)

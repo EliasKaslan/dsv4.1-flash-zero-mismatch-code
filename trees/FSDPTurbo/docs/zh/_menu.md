@@ -8,6 +8,7 @@
   - [候选构建矩阵](../../docker/support_tags.md)
 - [特性说明]
   - [特性列表](./features/supported_features.md)
+  - [DeepSeek V4.1 Flash 的 BSND 训推一致性](./features/dsv41_bsnd_rl.md)
   - [并行特性]
     - [全分片数据并行](./features/fully_shard_parallel.md)
     - [张量并行](./features/tensor_parallel.md)

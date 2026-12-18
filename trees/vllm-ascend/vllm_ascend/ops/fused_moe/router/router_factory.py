@@ -7,6 +7,7 @@ from vllm.model_executor.layers.fused_moe.router.custom_routing_router import Cu
 
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.ops.fused_moe.router.fused_topk_router import (
+    DEEPSEEK_V4_IMAGE_SENTINEL_COUNT,
     AscendFusedTopKRouter as AscendFusedMoERouter,
 )
 from vllm_ascend.ops.fused_moe.router.grouped_topk_router import AscendGroupedTopKRouter
@@ -52,6 +53,7 @@ def create_ascend_fused_moe_router(
     tid2eid: torch.Tensor | None = None,
     bias_vl: torch.Tensor | None = None,
     image_sentinel_lo: int = 129257,
+    image_sentinel_count: int = DEEPSEEK_V4_IMAGE_SENTINEL_COUNT,
 ) -> FusedMoERouter:
     if custom_routing_function is not None:
         return CustomRoutingRouter(
@@ -102,6 +104,7 @@ def create_ascend_fused_moe_router(
             tid2eid=tid2eid,
             bias_vl=bias_vl,
             image_sentinel_lo=image_sentinel_lo,
+            image_sentinel_count=image_sentinel_count,
         )
     return AscendGroupedTopKRouter(
         top_k=top_k,

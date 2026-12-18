@@ -72,6 +72,7 @@ def reduce_sum(
     *,
     axis: int | None = None,
     dtype: torch.dtype | None = None,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """npu_reduce_sum_batch_invariant requires dim to be specified, but torch.sum
     doesn't require it, so we set dim to -1 by default if dim is None and x.dim()==1.
@@ -85,6 +86,10 @@ def reduce_sum(
             raise TypeError("reduce_sum() received both 'dim' and 'axis'")
         dim = axis
     dim = -1 if dim is None and x.dim() == 1 else dim
+    # Scheduling metadata uses torch.sum(..., out=buffer). Preserve the native
+    # output-buffer and dtype semantics instead of rejecting this overload.
+    if out is not None:
+        return torch_sum(x, dim, keepdim, dtype=dtype, out=out)
     # aclnnReduceSumBatchInvariant only supports reducing the last dimension and
     # raises AclNN_Parameter_Error(EZ1001, "Provided dim only support last dim")
     # for any other dim. The last dim can only be spelled as -1 or x.dim() - 1, so
@@ -110,7 +115,10 @@ def override_envs_for_invariance():
 
     # Enable deterministic computation for operators. Some operators on Ascend A5
     # do not have deterministic mode enabled by default and must be explicitly set.
-    torch.use_deterministic_algorithms(True, warn_only=True)
+    # The generic setter can reset torch_npu's stronger level-3 contract.
+    # Preserve a level explicitly selected by the caller before worker init.
+    if torch_npu._C._npu_get_deterministic_level() != 3:
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
     logger.debug(
         "Batch-invariant env override: weight_nz_mode=0, HCCL_DETERMINISTIC=strict, "

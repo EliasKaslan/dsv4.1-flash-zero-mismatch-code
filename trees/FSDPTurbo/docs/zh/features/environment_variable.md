@@ -69,3 +69,12 @@ export ASCEND_LAUNCH_BLOCKING=1
 ## MoonEP调试
 
 `trace_enabled`、`trace_sync_enabled`、`vmm_probe_enabled`、`npu_async_comm` 已迁到 `ep_plan.moonep_config`，默认全部关闭。见[专家并行](./expert_parallel.md)。
+
+## DeepSeek V4.1 Flash 图文 RL
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `FSDP_TURBO_MHC_BATCH_INVARIANT` | `0` | `1` 在 AscendC mHC pre 使用每次 128 行的固定形状，保留反向传播。 |
+| `FSDP_TURBO_VISION_BATCH_INVARIANT` | `0` | `1` 让冻结视觉 attention 使用 BI 前向，要求已安装相应的 Ascend 算子。 |
+
+完整配置见[BSND 训推一致性](./dsv41_bsnd_rl.md)。

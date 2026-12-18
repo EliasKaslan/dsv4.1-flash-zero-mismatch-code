@@ -51,6 +51,7 @@ def engram_gate(
     rotation_block: torch.Tensor | None,
     token_mask: torch.Tensor,
     eps: float,
+    training_gate: bool = False,
 ) -> torch.Tensor:
     """Apply original-basis gating, undoing checkpoint rotation when present.
 
@@ -65,8 +66,12 @@ def engram_gate(
     key = key.float()
     rstd = torch.rsqrt(original.square().mean(-1) + eps)
     rstd *= torch.rsqrt(key.square().mean(-1) + eps)
-    dot = (original * channel_weight.float() * key).sum(-1) * rstd * dim**-0.5
+    products = original * channel_weight.float() * key
+    # Serving replaces Tensor.sum with its batch-invariant kernel. Training uses ATen's reduction.
+    total = torch.ops.aten.sum.dim_IntList(products, [-1], False) if training_gate else products.sum(-1)
+    dot = total * rstd * dim**-0.5
     magnitude = dot.abs().clamp_min(1e-6).sqrt()
-    gate = torch.sigmoid(torch.where(torch.signbit(dot), -magnitude, magnitude))
+    negative = dot < 0 if training_gate else torch.signbit(dot)
+    gate = torch.sigmoid(torch.where(negative, -magnitude, magnitude))
     gate = gate.masked_fill(~token_mask.unsqueeze(-1), 0)
     return (hidden.float() + gate.unsqueeze(-1) * value.float().unsqueeze(-2)).to(hidden.dtype)

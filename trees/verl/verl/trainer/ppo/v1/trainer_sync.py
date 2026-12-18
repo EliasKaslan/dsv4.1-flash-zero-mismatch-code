@@ -53,7 +53,10 @@ class PPOTrainerSync(PPOTrainer):
                 except ImportError:
                     _gbd = None
             # wake up all replicas to update weights
+            import time
+            start=time.perf_counter()
             self.checkpoint_manager.update_weights(self.global_steps)
+            self._sync_wall_s=time.perf_counter()-start
             if _gbd is not None:
                 _gbd.sync_phase("step_end_end", self.global_steps)
 

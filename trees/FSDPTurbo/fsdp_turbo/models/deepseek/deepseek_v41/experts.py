@@ -178,6 +178,7 @@ class DeepSeekV41Experts(nn.Module):
         swiglu_limit: float = 0.0,
         use_fused_clipped_swiglu: bool = False,
         dtype: torch.dtype | None = None,
+        device: torch.device | str | None = None,
     ) -> None:
         super().__init__()
         self.num_experts = num_experts
@@ -192,6 +193,7 @@ class DeepSeekV41Experts(nn.Module):
                 2 * intermediate_size,
                 hidden_size,
                 dtype=dtype,
+                device=device,
             )
         )
         self.down_proj = nn.Parameter(
@@ -200,6 +202,7 @@ class DeepSeekV41Experts(nn.Module):
                 hidden_size,
                 intermediate_size,
                 dtype=dtype,
+                device=device,
             )
         )
 

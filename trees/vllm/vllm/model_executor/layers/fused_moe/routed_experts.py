@@ -713,6 +713,11 @@ class RoutedExperts(PluggableLayer):
             # Failed to load this param since it's not local to this rank
             return False if return_success else None
         # Hereafter, `expert_id` is local physical id
+        if getattr(self, "_top32_nz", False):
+            if param is not self.w13_weight and param is not self.w2_weight:
+                raise RuntimeError("unrecognized NZ expert parameter")
+            param._top32_reload.add(param, expert_id, shard_id, loaded_weight)
+            return True if return_success else None
 
         # A full-precision fused shared expert is quantized into the checkpoint
         # layout, then loaded like a pre-quantized expert weight and scale.

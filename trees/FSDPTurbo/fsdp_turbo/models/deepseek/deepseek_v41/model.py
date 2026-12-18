@@ -191,6 +191,7 @@ class Transformer(nn.Module):
         cu_seqlens: torch.Tensor | None = None,
         engram_hashes: torch.Tensor | None = None,
         cp_group: ProcessGroup | None = None,
+        cp_valid_lengths: tuple[int, ...] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor, ...] | None]:
         """Run the shared backbone path used by training and generation.
 
@@ -248,7 +249,7 @@ class Transformer(nn.Module):
         pre_mix = make_identity_pre_mix(h, self.hc_mult)
         main_hiddens = []
         collected_hidden_states = [h] if output_hidden_states else None
-        cp_state = ContextParallelAttentionState() if cp_group is not None else None
+        cp_state = ContextParallelAttentionState(valid_lengths=cp_valid_lengths) if cp_group is not None else None
 
         for layer_id, layer in enumerate(self.layers):
             engram_hash_ids = (

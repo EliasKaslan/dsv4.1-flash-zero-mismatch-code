@@ -55,6 +55,10 @@ class AscendV2KVBlockZeroer(KVBlockZeroer):
                 if layer_name in runner_only_attn_layers:
                     continue
                 kv_cache = static_forward_context[layer_name].kv_cache
+                # DeepseekV41CacheLayer wraps the allocated slot in a one-element
+                # list. A component-major slot still needs one zeroer per tensor.
+                if isinstance(kv_cache, list) and len(kv_cache) == 1 and isinstance(kv_cache[0], tuple):
+                    kv_cache = kv_cache[0]
                 if cache_dtype == "mxfp8" and isinstance(kv_cache, tuple) and len(kv_cache) == 4:
                     kv_cache = kv_cache[:3]
                 layer_caches[layer_name] = kv_cache

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING
 
 import torch
 from vllm.config import CUDAGraphMode, VllmConfig
 from vllm.distributed import get_tp_group, tensor_model_parallel_all_gather
+from vllm.forward_context import get_forward_context
 from vllm.logger import logger
 
 from vllm_ascend.utils import enable_dsa_cp
@@ -34,13 +35,31 @@ class AscendDecoderReplayLayers:
         self.num_padded_rows: int | None = None
         self.sequence_parallel = False
 
+    @contextmanager
+    def _forward_context(self) -> Iterator[None]:
+        """Keep the MoE cursor when replay enters a suffix of the decoder."""
+        assert self.context_factory is not None
+        outer = get_forward_context()
+        with self.context_factory():
+            inner = get_forward_context()
+            inner.moe_layer_index = outer.moe_layer_index
+            try:
+                yield
+            finally:
+                outer.moe_layer_index = inner.moe_layer_index
+
     def __call__(self, *states: torch.Tensor | None) -> tuple[torch.Tensor, ...]:
         if self.rows is None:
+            if self.context_factory is not None:
+                # A peer DP replica compacted its batch. Keep our original PCP
+                # layout, but use the decoder's new cross-DP token counts.
+                with self._forward_context():
+                    return self.run_layers(*states)
             return self.run_layers(*states)
         assert self.context_factory is not None
         positions = states[2]
         assert positions is not None
-        with self.context_factory():
+        with self._forward_context():
             rows = self.rows
             for buffer in self.row_buffers:
                 if enable_dsa_cp():

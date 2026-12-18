@@ -15,6 +15,7 @@ from vllm.v1.kv_cache_interface import (
     UniformTypeKVCacheSpecs,
 )
 
+import vllm_ascend.envs as ascend_envs
 from vllm_ascend.core.kv_cache_interface import (
     AscendMLAAttentionSpec,
     AscendSlidingWindowMLASpec,
@@ -38,7 +39,9 @@ INDEX_FOLD_ROWS = 8
 
 def uses_a5_packed_cache() -> bool:
     """Select the V4.1 cache ABI from the detected hardware profile."""
-    return get_current_hardware_profile().supports(HardwareCapability.DSV41_PACKED_CACHE)
+    return (not ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE) and get_current_hardware_profile().supports(
+        HardwareCapability.DSV41_PACKED_CACHE
+    )
 
 
 def make_swa_cache_spec(*, block_size, window_size, head_size, dtype, cache_dtype, bounded_replay=False):
@@ -95,7 +98,7 @@ def make_index_cache_spec(*, block_size, head_size, compress_ratio):
         dtype = torch.uint8
         scale_dtype = torch.uint8
     else:
-        dtype = torch.int8
+        dtype = torch.bfloat16 if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_INDEXER else torch.int8
         scale_dim = 1
         scale_dtype = torch.float16
     return AscendMLAAttentionSpec(

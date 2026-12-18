@@ -60,6 +60,15 @@ policy_loss:
   # Loss function mode: vanilla / clip-cov / kl-cov /gpg from https://arxiv.org/abs/2505.22617
   loss_mode: "vanilla"
 
+  # Compare actual actor grad-forward scores with raw rollout scores, not bypass's old-score alias.
+  train_rollout_logprob_audit: false
+
+  # Reject a nonzero original-FP32 bit difference collectively before backward.
+  train_rollout_logprob_strict: false
+
+  # Optional per-execution raw-score evidence, separate from policy-loss inputs.
+  train_rollout_logprob_dump_dir: null
+
   # Ratio of tokens to be clipped for clip-cov loss
   clip_cov_ratio: 0.0002
 

@@ -17,6 +17,24 @@ from vllm.model_executor.layers.attention import MMEncoderAttention
 from vllm.model_executor.layers.layernorm import RMSNorm
 from vllm.model_executor.layers.rotary_embedding.common import ApplyRotaryEmb
 
+from vllm_ascend import envs
+
+
+class DeepseekV41VisionLinear(nn.Linear):
+    """Optionally preserve native-training linear arithmetic in the vision tower."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.use_training_math = envs.VLLM_ASCEND_DSV41_TRAINING_VISION
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.use_training_math and x.device.type == "npu":
+            # Lazy import keeps CPU fallback and model inspection available.
+            import torch_npu
+
+            return torch_npu.npu_linear(x, self.weight, self.bias)
+        return F.linear(x, self.weight, self.bias)
+
 
 @lru_cache(8)
 def get_vision_cos_sin(n_h: int, n_w: int, dim: int, theta: float) -> tuple[torch.Tensor, torch.Tensor]:
@@ -31,7 +49,7 @@ def get_vision_cos_sin(n_h: int, n_w: int, dim: int, theta: float) -> tuple[torc
 class DeepseekV41PatchEmbed(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.proj = nn.Linear(3 * config.vision_patch_size**2, config.vision_dim)
+        self.proj = DeepseekV41VisionLinear(3 * config.vision_patch_size**2, config.vision_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.proj(x.flatten(1))
@@ -42,8 +60,8 @@ class DeepseekV41VisionAttention(nn.Module):
         super().__init__()
         self.n_heads = config.vision_n_heads
         self.head_dim = config.vision_dim // config.vision_n_heads
-        self.wqkv = nn.Linear(config.vision_dim, 3 * config.vision_dim)
-        self.wo = nn.Linear(config.vision_dim, config.vision_dim)
+        self.wqkv = DeepseekV41VisionLinear(config.vision_dim, 3 * config.vision_dim)
+        self.wo = DeepseekV41VisionLinear(config.vision_dim, config.vision_dim)
         self.apply_rotary_emb = ApplyRotaryEmb(
             enforce_enable=True,
             is_neox_style=True,
@@ -67,8 +85,8 @@ class DeepseekV41VisionAttention(nn.Module):
 class DeepseekV41VisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.w1 = nn.Linear(config.vision_dim, 2 * config.vision_inter_dim, bias=False)
-        self.w2 = nn.Linear(config.vision_inter_dim, config.vision_dim, bias=False)
+        self.w1 = DeepseekV41VisionLinear(config.vision_dim, 2 * config.vision_inter_dim, bias=False)
+        self.w2 = DeepseekV41VisionLinear(config.vision_inter_dim, config.vision_dim, bias=False)
         self.act_fn = SiluAndMul()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -116,8 +134,8 @@ class DeepseekV41Aligner(nn.Module):
         super().__init__()
         self.downsample_ratio = config.vision_downsample_ratio
         in_dim = config.vision_dim * self.downsample_ratio**2
-        self.w1 = nn.Linear(in_dim, config.hidden_size)
-        self.w2 = nn.Linear(config.hidden_size, config.hidden_size)
+        self.w1 = DeepseekV41VisionLinear(in_dim, config.hidden_size)
+        self.w2 = DeepseekV41VisionLinear(config.hidden_size, config.hidden_size)
 
     def forward(self, x: torch.Tensor, n_vit_h: int, n_vit_w: int) -> torch.Tensor:
         r = self.downsample_ratio

@@ -448,6 +448,10 @@ class PPOTrainer(ABC):
         )
         self.next_step_profile = False
 
+        import time as audit_clock
+        measure_wall = os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1"
+        if measure_wall:
+            wall_start = audit_clock.perf_counter()
         self.on_train_begin()
         last_val_metrics = None
         while current_epoch < self.config.trainer.total_epochs and self.global_steps <= self.total_training_steps:
@@ -503,10 +507,21 @@ class PPOTrainer(ABC):
                     self.config.trainer.logger, dapo_filtered_reward_counts, self.global_steps
                 )
             progress_bar.update(1)
+            if measure_wall:
+                import json as audit_json
+                end = audit_clock.perf_counter()
+                with open(os.path.join(os.environ["VERL_DSV41_RUN_DIR"], "wall.jsonl"), "a") as stream:
+                    stream.write(audit_json.dumps(dict(step=int(self.global_steps), wall_s=end-wall_start,
+                        submit_s=self._submit_wall_s, sync_call_s=self._sync_wall_s,
+                        timers={k:float(v) for k,v in self.timing_raw.items()})) + "\n")
+                wall_start = end
             self.global_steps += 1
             SkipManager.set_step(self.global_steps)
             current_epoch = (self.global_steps - 1) // self.steps_per_epoch
             if is_last_step:
+                if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+                    from pathlib import Path as AuditPath
+                    (AuditPath(os.environ["VERL_DSV41_RUN_DIR"]) / "training.done").touch(exist_ok=False)
                 self._shutdown_dump_executor()
                 pprint(f"Final validation metrics: {last_val_metrics}")
                 progress_bar.close()
@@ -524,7 +539,10 @@ class PPOTrainer(ABC):
         )
         sample_batch_size = train_batch_size // self.parameter_sync_step
 
+        import time as audit_clock
+        t0 = audit_clock.perf_counter()
         prepare_metrics = self.prepare_step()
+        self._submit_wall_s = audit_clock.perf_counter() - t0
 
         metrics_aggregator = MetricsAggregator()
         if prepare_metrics:
@@ -558,6 +576,9 @@ class PPOTrainer(ABC):
             metrics.update(off_policy_metrics)
             batch.extra_info["temperature"] = self.config.actor_rollout_ref.rollout.temperature
             self.on_sample_end()
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+                from verl.utils.debug.dsv41_async_guard import selected
+                self._audited_rows = selected(batch, self.global_steps)
 
         # 2. [OPTIONAL] compute reward score with colocated reward model
         if self.reward_loop_manager.reward_loop_worker_handles is None:
@@ -1715,11 +1736,35 @@ class PPOTrainer(ABC):
 
     def _compute_advantage(self, batch: KVBatchMeta, metrics: dict) -> KVBatchMeta:
         """Compute the advantage of the batch."""
-        fields = ["uid", "response_mask", "rm_scores", "rollout_log_probs", "old_log_probs", "ref_log_prob", "values"]
+        # TransferQueue requires every explicitly requested field on every key.
+        fields = ["uid", "response_mask", "rm_scores", "old_log_probs"]
+        if self.config.actor_rollout_ref.rollout.calculate_log_probs:
+            fields.append("rollout_log_probs")
+        if self.use_reference_policy:
+            fields.append("ref_log_prob")
+        if self.use_critic:
+            fields.append("values")
         data = tq.kv_batch_get(keys=batch.keys, partition_id=batch.partition_id, select_fields=fields)
 
         response_mask = data["response_mask"]
         data = DataProto(batch=data.to_padded_tensor())
+        # On the initial policy only, Ref and Rollout see the same weights.
+        # Compare already computed scores. Never feed audit results into training.
+        if (not getattr(self, "_initial_ref_observed", False)
+                and "ref_log_prob" in data.batch and "rollout_log_probs" in data.batch):
+            import torch as audit_torch
+            mask = data.batch["response_mask"].bool()
+            ref = data.batch["ref_log_prob"]
+            online = data.batch["rollout_log_probs"]
+            if ref.shape == online.shape == mask.shape and ref.dtype == online.dtype == audit_torch.float32:
+                a, b = ref[mask].contiguous(), online[mask].contiguous()
+                mismatches = int((a.view(audit_torch.int32) != b.view(audit_torch.int32)).sum())
+                print(f"[initial-ref] tokens={a.numel()} mismatches={mismatches} "
+                      f"max_abs={float((a-b).abs().max())}", flush=True)
+            else:
+                print(f"[initial-ref] incompatible shapes or dtypes {ref.shape} {online.shape} "
+                      f"{mask.shape} {ref.dtype} {online.dtype}", flush=True)
+            self._initial_ref_observed = True
         data.batch["token_level_scores"] = data.batch["rm_scores"]
         data.non_tensor_batch["uid"] = np.array(data.batch.pop("uid").tolist(), dtype=object)
 
@@ -1830,6 +1875,11 @@ class PPOTrainer(ABC):
         }
         batch.extra_info.update(extra_info)
 
+        if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+            from verl.utils.debug.dsv41_async_guard import before_actor
+            if extra_info["epochs"] != 1 or ppo_mini_batch_size != len(batch):
+                raise ValueError("V1 audit requires one update per selected batch")
+            before_actor(batch, self.global_steps, self._audited_rows, tq)
         output: TensorDict = self.actor_rollout_wg.update_actor(batch)
         output = rename_dict(output["metrics"], "actor/")
         output["perf/mfu/actor"] = output.pop("actor/mfu")
@@ -1845,13 +1895,15 @@ class PPOTrainer(ABC):
             "prompts",
             "responses",
             "response_mask",
-            "values",
             "advantages",
             "returns",
             "rm_scores",
-            "token_level_rewards",
             "num_turns",
         ]
+        if self.use_critic:
+            fields.append("values")
+        if self.config.algorithm.use_kl_in_reward:
+            fields.append("token_level_rewards")
         moe_lb_metrics_interval = self.config.actor_rollout_ref.rollout.get("moe_load_balance_metrics_interval", 0)
         data = get_metric_data_with_optional_routed_experts(
             keys=batch.keys,

@@ -1905,3 +1905,20 @@ and an actual `SWA bounded replay is active` message in the service log.
 Startup success or a true configuration field alone does not prove replay was
 exercised. Cross-chunk regression should also use a token budget smaller than
 the SWA window.
+
+## Strict Top32 rollout for colocated RL
+
+The 1127 CountBenchQA recipe uses one eight-device engine with TP1, DP8 and EP8.
+Set the numerical options before constructing any serving worker. A BF16 KV
+cache and the training-style sparse indexer must be enabled together. The
+indexer keeps BF16 keys, computes scores in FP32 and applies the training
+candidate filter. Other recipe switches align RoPE, vision projection, mHC,
+rounded router input and expert combination. See the centralized declarations
+in `vllm_ascend/envs.py` for their names and defaults.
+
+Use the paired verl and FSDPTurbo checkouts for the 1127 baseline. The paired
+launcher is `my_scripts/1127_top32_cp4/run.sh` in verl. It selects the V2
+sampler, enables deterministic level 3 inside each worker, and records the
+effective DP, TP and EP sizes. The acceptance run compares every generated
+token's original FP32 score with the differentiable CP4 Actor forward for the
+same image prompt and reply, then repeats the comparison after weight updates.

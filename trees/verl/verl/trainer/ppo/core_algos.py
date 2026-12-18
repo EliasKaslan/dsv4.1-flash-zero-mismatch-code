@@ -317,8 +317,12 @@ def compute_grpo_outcome_advantage(
                 id2std[idx] = torch.tensor(1.0)
             elif len(id2score[idx]) > 1:
                 scores_tensor = torch.stack(id2score[idx])
-                id2mean[idx] = torch.mean(scores_tensor)
-                id2std[idx] = torch.std(scores_tensor)
+                # Center before reducing so identical non-integer rewards have
+                # exactly zero variance and cannot create epsilon-amplified noise.
+                group_reference = scores_tensor[0]
+                centered_scores = scores_tensor - group_reference
+                id2mean[idx] = group_reference + torch.mean(centered_scores)
+                id2std[idx] = torch.std(centered_scores)
             else:
                 raise ValueError(f"no score in prompt index: {idx}")
         for i in range(bsz):

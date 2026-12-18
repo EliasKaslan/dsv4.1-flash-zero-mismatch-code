@@ -57,6 +57,23 @@ def test_v41_vision_wrapper_uses_v41_language_backbone():
     assert "_processor_factory" in AscendDeepseekV41ForCausalLM.__dict__
 
 
+@pytest.mark.parametrize("token_id", [2, None, 7])
+def test_v41_policy_logprobs_exclude_only_the_configured_image_token(token_id):
+    values = torch.tensor([[2.0, 1.0, 3.0], [-1.0, 2.0, 4.0]])
+    model = SimpleNamespace(
+        language_model=SimpleNamespace(compute_logits=lambda _: values.clone()),
+        _policy_image_token_id=token_id,
+    )
+    logits = AscendDeepseekV41ForCausalLM.compute_logits(model, torch.empty(0))
+    expected = values.clone()
+    if token_id == 2:
+        expected[:, 2] = float("-inf")
+    torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+    torch.testing.assert_close(logits.log_softmax(-1), expected.log_softmax(-1), rtol=0, atol=0)
+    model.language_model.compute_logits = lambda _: None
+    assert AscendDeepseekV41ForCausalLM.compute_logits(model, torch.empty(0)) is None
+
+
 def test_v41_processing_info_accepts_v41_config():
     config = make_v41_config(
         text_config={},

@@ -29,6 +29,7 @@ from vllm.model_executor.layers.fused_moe.layer import MoERunner
 from vllm.model_executor.layers.fused_moe.runner.moe_runner import _moe_forward_shared, _unpack
 from vllm.utils.torch_utils import direct_register_custom_op
 
+import vllm_ascend.envs as ascend_envs
 from vllm_ascend.ascend_forward_context import _EXTRA_CTX, MoECommType
 from vllm_ascend.distributed.parallel_state import get_mc2_group
 from vllm_ascend.ops.fused_moe.dataclass.shared_experts import PreparedSharedExpertInput, RoutedMoEMilestones
@@ -78,6 +79,26 @@ direct_register_custom_op(
     op_name="ascend_moe_forward_shared_sp",
     op_func=_moe_forward_shared,
     fake_impl=_ascend_moe_forward_shared_sp_fake,
+    tags=(torch.Tag.needs_fixed_stride_order,),
+)
+
+
+from vllm_ascend.ops.fused_moe.shared_dispatch import shared_sum_fake, shared_sum_runtime
+from vllm.model_executor.layers.fused_moe.router.zero_expert_router import ZeroExpertRouter
+from vllm_ascend.ops.fused_moe.shared_dispatch import shared_finish_fake, shared_finish_runtime
+
+direct_register_custom_op(
+    op_name="dsv41_shared_finish",
+    op_func=shared_finish_runtime,
+    fake_impl=shared_finish_fake,
+    tags=(torch.Tag.needs_fixed_stride_order,),
+)
+
+
+direct_register_custom_op(
+    op_name="dsv41_shared_sum_runtime",
+    op_func=shared_sum_runtime,
+    fake_impl=shared_sum_fake,
     tags=(torch.Tag.needs_fixed_stride_order,),
 )
 
@@ -227,6 +248,26 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
         # See note above re: the two all-reduce points.
         shared_output = self._maybe_reduce_shared_expert_output(shared_output, fused_output_is_reduced)
 
+        training_combine = ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE and fused_output.dtype == torch.bfloat16
+        # This graph has a symbolic token count. Select the 24-row kernel
+        # inside the registered op, when the actual capture size is available.
+        if (training_combine and shared_output is not None and self.routed_output_transform is None
+                and self.routed_scaling_factor == 1.5 and fused_output.device.type == "npu"
+                and shared_output.dtype == torch.bfloat16 and not torch.is_grad_enabled()):
+            # Physical TP=1 makes both possible late reductions identities.
+            # Keep the hook for truncation. Never round ahead of a zero expert.
+            if (hidden_states.dtype == torch.bfloat16 and self.moe_config.tp_group.world_size == 1
+                    and not isinstance(self.router, ZeroExpertRouter)):
+                result = torch.ops.vllm.dsv41_shared_finish(shared_output, fused_output)
+                return self._maybe_reduce_final_output(result, og_hidden_dim_post_xform, fused_output_is_reduced)
+            result = torch.ops.vllm.dsv41_shared_sum_runtime(shared_output, fused_output)
+            result = self._maybe_reduce_final_output(result, og_hidden_dim_post_xform, fused_output_is_reduced)
+            result = self._maybe_add_zero_expert_output(result)
+            return result.to(hidden_states.dtype)
+
+        if training_combine:
+            fused_output = fused_output.float()
+            shared_output = None if shared_output is None else shared_output.float()
         shared_output, fused_output = self._maybe_apply_routed_scale_to_output(shared_output, fused_output)
 
         # Apply output transform (e.g. latent -> full dim)
@@ -239,7 +280,8 @@ class AscendMoERunner(MoERunner):  # type: ignore[no-redef]
 
         result = self._maybe_reduce_final_output(result, og_hidden_dim_post_xform, fused_output_is_reduced)
 
-        return self._maybe_add_zero_expert_output(result)
+        result = self._maybe_add_zero_expert_output(result)
+        return result.to(hidden_states.dtype) if training_combine else result
 
     @property
     def is_internal_router(self) -> bool:

@@ -103,6 +103,14 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
     def process_weights_after_loading(self, layer):
         super(UnquantizedFusedMoEMethod, self).process_weights_after_loading(layer)
 
+        if getattr(layer, "_top32_nz", False):
+            for param in (layer.w13_weight, layer.w2_weight):
+                state = param._top32_reload
+                if not state.done or state.ptr != param.data_ptr():
+                    raise RuntimeError("incomplete NZ expert reload or graph address changed")
+                del param._top32_reload
+            return
+
         # Keep expert-aware loaders attached for later online weight updates.
         w13_data = self._maybe_pad_weight(layer.w13_weight.data).transpose(1, 2).contiguous()
         replace_parameter(layer, "w13_weight", w13_data)
@@ -137,6 +145,16 @@ class AscendUnquantizedFusedMoEMethod(UnquantizedFusedMoEMethod):
                     del layer.w13_weight
                     del layer.w2_weight
                     torch.npu.empty_cache()
+        elif (not self.dynamic_eplb and layer.w13_weight.dtype == torch.bfloat16
+              and layer.w2_weight.dtype == torch.bfloat16
+              and tuple(layer.w13_weight.shape) == (8, 5120, 4608)
+              and tuple(layer.w2_weight.shape) == (8, 2304, 5120)):
+            for param in (layer.w13_weight, layer.w2_weight):
+                param.data = torch_npu.npu_format_cast(param.data, ACL_FORMAT_FRACTAL_NZ)
+                if torch_npu.get_npu_format(param.data) != ACL_FORMAT_FRACTAL_NZ:
+                    raise RuntimeError("expected NZ expert format")
+            layer._top32_nz = True
+            layer._top32_addresses = (layer.w13_weight.data_ptr(), layer.w2_weight.data_ptr())
         else:
             layer.w13_weight.data = maybe_trans_nz(layer.w13_weight.data)
             layer.w2_weight.data = maybe_trans_nz(layer.w2_weight.data)
@@ -728,26 +746,41 @@ class AscendRoutedExperts(RoutedExperts):  # type: ignore[no-redef]
         pertoken_scale = prepare_output.pertoken_scale
         if self.router is None:
             raise RuntimeError("AscendRoutedExperts requires a router for expert selection.")
-        topk_weights, topk_ids = self._select_experts(
-            hidden_states=hidden_states,
-            router_logits=router_logits,
-            enable_force_load_balance=enable_force_load_balance,
-            input_ids=input_ids,
+        from contextlib import nullcontext
+        from vllm import envs as vllm_envs
+        from vllm_ascend import envs as ascend_envs
+        from vllm_ascend.ops.fused_moe.route_overlap import scope
+
+        overlap_weights = (
+            vllm_envs.VLLM_BATCH_INVARIANT and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE
+            and type(moe_comm_method) is AllGatherCommImpl
+            and type(self.quant_method) is AscendUnquantizedFusedMoEMethod
+            and not self.apply_router_weight_on_input and not getattr(self, "mix_placement", False)
+            and lora_context is None and not enable_force_load_balance and not self.dynamic_eplb
+            and hidden_states.shape == (96, 5120) and hidden_states.dtype == torch.bfloat16
+            and hidden_states.device.type == "npu" and not torch.is_grad_enabled()
         )
-        self.ascend_pertoken_scale = pertoken_scale
-        self.ascend_mc2_mask = mc2_mask
-        try:
-            fused_experts_results: FusedExpertsResult = self.quant_method.apply(
-                layer=self,
-                x=hidden_states,
-                topk_weights=topk_weights,
-                topk_ids=topk_ids,
-                shared_experts=None,
-                shared_experts_input=None,
+        with scope() if overlap_weights else nullcontext():
+            topk_weights, topk_ids = self._select_experts(
+                hidden_states=hidden_states,
+                router_logits=router_logits,
+                enable_force_load_balance=enable_force_load_balance,
+                input_ids=input_ids,
             )
-        finally:
-            self.ascend_pertoken_scale = None
-            self.ascend_mc2_mask = None
+            self.ascend_pertoken_scale = pertoken_scale
+            self.ascend_mc2_mask = mc2_mask
+            try:
+                fused_experts_results: FusedExpertsResult = self.quant_method.apply(
+                    layer=self,
+                    x=hidden_states,
+                    topk_weights=topk_weights,
+                    topk_ids=topk_ids,
+                    shared_experts=None,
+                    shared_experts_input=None,
+                )
+            finally:
+                self.ascend_pertoken_scale = None
+                self.ascend_mc2_mask = None
 
         if self._use_v2_model_runner:
             _record_v2_eplb_load(self.router, fused_experts_results)

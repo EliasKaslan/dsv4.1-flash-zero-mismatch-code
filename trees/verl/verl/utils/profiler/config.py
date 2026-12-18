@@ -282,6 +282,8 @@ class ProfilerConfig(BaseConfig):
     enable: bool = False
     all_ranks: bool = False
     ranks: list[int] = field(default_factory=list)
+    target_node_ip: Optional[str] = None
+    target_physical_device: Optional[int] = None
     save_path: Optional[str] = MISSING
     tool_config: Any = MISSING  # Just a placeholder, will use configs above directly
     global_tool_config: Optional[Any] = None  # Global tool configuration for all profiling tools
@@ -291,10 +293,17 @@ class ProfilerConfig(BaseConfig):
     finish_hook_all_ranks: bool = False
     finish_hook_ranks: list[int] = field(default_factory=list)
 
+    def _check_target_compatible(self, other: "ProfilerConfig") -> None:
+        if (self.target_node_ip, self.target_physical_device) != (other.target_node_ip, other.target_physical_device):
+            raise ValueError("Combined profiler roles must use identical physical NPU targets")
+
     def union(self, other: "ProfilerConfig") -> "ProfilerConfig":
+        self._check_target_compatible(other)
         assert self.tool == other.tool, f"Cannot union ProfilerConfig with different tools: {self.tool} vs {other.tool}"
         return ProfilerConfig(
             tool=self.tool,
+            target_node_ip=self.target_node_ip,
+            target_physical_device=self.target_physical_device,
             enable=self.enable or other.enable,
             all_ranks=self.all_ranks or other.all_ranks,
             ranks=list(set(self.ranks or []) | set(other.ranks or [])),
@@ -308,11 +317,14 @@ class ProfilerConfig(BaseConfig):
         )
 
     def intersect(self, other: "ProfilerConfig") -> "ProfilerConfig":
+        self._check_target_compatible(other)
         assert self.tool == other.tool, (
             f"Cannot intersect ProfilerConfig with different tools: {self.tool} vs {other.tool}"
         )
         return ProfilerConfig(
             tool=self.tool,
+            target_node_ip=self.target_node_ip,
+            target_physical_device=self.target_physical_device,
             enable=self.enable and other.enable,
             all_ranks=self.all_ranks and other.all_ranks,
             ranks=list(set(self.ranks or []) & set(other.ranks or [])),
@@ -327,6 +339,17 @@ class ProfilerConfig(BaseConfig):
 
     def __post_init__(self) -> None:
         """config validation logics go here"""
+        if (self.target_node_ip is None) != (self.target_physical_device is None):
+            raise ValueError("Profiler physical target requires both node IP and device")
+        if self.target_node_ip is not None:
+            from ipaddress import IPv4Address
+
+            IPv4Address(self.target_node_ip)
+            if not isinstance(self.target_physical_device, int) or self.target_physical_device < 0:
+                raise ValueError("Profiler physical NPU device must be a nonnegative integer")
+            if self.tool != "npu":
+                raise ValueError("Physical NPU targets require the npu profiler")
+
         assert isinstance(self.ranks, set | list | tuple), (
             f"Profiler ranks must be of type list, got {type(self.ranks)}"
         )

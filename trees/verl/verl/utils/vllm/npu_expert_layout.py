@@ -51,6 +51,17 @@ def restore_expert_checkpoint_layout(models) -> int:
             w2 = getattr(module, "w2_weight", None)
             if w13 is None or w2 is None or w13.dim() != 3 or w2.dim() != 3:
                 continue
+            if getattr(module, "_top32_nz", False):
+                from vllm_ascend.ops.fused_moe.nz_reload import ExpertReload
+                for param in (w13, w2):
+                    if hasattr(param, "_top32_reload"):
+                        raise RuntimeError("previous NZ reload was not finalized")
+                    param._top32_reload = ExpertReload(param)
+                if not getattr(restore_expert_checkpoint_layout, "_reported_nz", False):
+                    print("[top32-nz] restoring experts at captured addresses", flush=True)
+                    restore_expert_checkpoint_layout._reported_nz = True
+                reverted += 1
+                continue
             # Inference layout: w13 [E, hidden, 2i], w2 [E, i, hidden]; the checkpoint
             # layout pairs w13.shape[2] with w2.shape[1] instead.
             if w13.shape[1] == w2.shape[2] and w13.shape[2] == 2 * w2.shape[1]:

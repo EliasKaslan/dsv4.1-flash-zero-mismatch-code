@@ -30,6 +30,8 @@ from vllm.device_allocator.cumem import CuMemAllocator
 from vllm.logger import logger
 from vllm.utils.system_utils import find_loaded_library
 
+import vllm_ascend.envs as ascend_envs
+
 camem_available = False
 try:
     from vllm_ascend.vllm_ascend_C import (  # type: ignore # noqa: F401
@@ -218,16 +220,14 @@ class CaMemAllocator(CuMemAllocator):
             handle = data.handle
             if data.tag in offload_tags:
                 size_in_bytes = handle[1]
-                # [1103 主机内存] 121 等节点 sleep 备份 weights 时 rtMallocHost 失败
-                # (aclrtMallocHostWithCfg 207001: driver error out of memory)。
-                # MY_ENV_VLLM_SLEEP_PIN_MEMORY=0 退化为 pageable 主机内存，绕过
-                # 驱动 pinned 分配器；默认 1 保持原行为（125/254 验证过的路径）。
-                _pin = os.environ.get("MY_ENV_VLLM_SLEEP_PIN_MEMORY", "1") != "0"
-                cpu_backup_tensor = torch.empty(size_in_bytes, dtype=torch.uint8, device="cpu", pin_memory=_pin)
+                cpu_backup_tensor = torch.empty(
+                    size_in_bytes, dtype=torch.uint8, device="cpu", pin_memory=ascend_envs.VLLM_ASCEND_SLEEP_PIN_MEMORY
+                )
                 cpu_ptr = cpu_backup_tensor.data_ptr()
                 ACL_MEMCPY_DEVICE_TO_HOST = 2
-                dest_max = cpu_ptr + size_in_bytes * 2
-                memcpy(cpu_ptr, dest_max, ptr, size_in_bytes, ACL_MEMCPY_DEVICE_TO_HOST)
+                status = memcpy(cpu_ptr, size_in_bytes, ptr, size_in_bytes, ACL_MEMCPY_DEVICE_TO_HOST)
+                if status != 0:
+                    raise RuntimeError(f"CaMem sleep failed to back up {size_in_bytes} bytes (ACL status {status})")
                 data.cpu_backup_tensor = cpu_backup_tensor
             try:
                 unmap_and_release(handle)
@@ -295,16 +295,16 @@ class CaMemAllocator(CuMemAllocator):
             if tags is None or data.tag in tags:
                 handle = data.handle
                 create_and_map(handle)
+                cpu_backup_tensor = data.cpu_backup_tensor
+                if cpu_backup_tensor is not None:
+                    size_in_bytes = cpu_backup_tensor.numel() * cpu_backup_tensor.element_size()
+                    ACL_MEMCPY_HOST_TO_DEVICE = 1
+                    status = memcpy(ptr, size_in_bytes, cpu_backup_tensor.data_ptr(), size_in_bytes, ACL_MEMCPY_HOST_TO_DEVICE)
+                    if status != 0:
+                        unmap_and_release(handle)
+                        raise RuntimeError(f"CaMem wake failed to restore {size_in_bytes} bytes (ACL status {status})")
+                    data.cpu_backup_tensor = None
                 data.is_asleep = False
-                if data.cpu_backup_tensor is not None:
-                    cpu_backup_tensor = data.cpu_backup_tensor
-                    if cpu_backup_tensor is not None:
-                        size_in_bytes = cpu_backup_tensor.numel() * cpu_backup_tensor.element_size()
-                        cpu_ptr = cpu_backup_tensor.data_ptr()
-                        ACL_MEMCPY_HOST_TO_DEVICE = 1
-                        dest_max = ptr + size_in_bytes * 2
-                        memcpy(ptr, dest_max, cpu_ptr, size_in_bytes, ACL_MEMCPY_HOST_TO_DEVICE)
-                        data.cpu_backup_tensor = None
 
     @contextmanager
     def use_memory_pool(self, tag: str | None = None):

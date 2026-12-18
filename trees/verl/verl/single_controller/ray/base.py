@@ -90,6 +90,10 @@ def sort_placement_group_by_node_ip(pgs: list[PlacementGroup]) -> list[Placement
 @ray.remote
 def get_master_addr_port(master_port_range: Optional[list[int]] = None) -> tuple[str, str]:
     addr = ray.util.get_node_ip_address().strip("[]")
+    # Use the configured node-local control interface for torch rendezvous too.
+    from verl.utils.dsv41_network import configure_vllm_network_address
+
+    addr = configure_vllm_network_address(addr)
 
     if master_port_range is None:
         with socket.socket() as s:

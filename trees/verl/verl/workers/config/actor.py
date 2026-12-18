@@ -99,6 +99,10 @@ class PolicyLossConfig(BaseConfig):
     ppo_kl_coef: float = 0.1
     dro_beta: Optional[float] = None
     rollout_correction: RolloutCorrectionConfig = field(default_factory=RolloutCorrectionConfig)
+    # Independent actor grad-forward vs rollout audit, including bypass mode.
+    train_rollout_logprob_audit: bool = False
+    train_rollout_logprob_strict: bool = False
+    train_rollout_logprob_dump_dir: Optional[str] = None
 
 
 @dataclass

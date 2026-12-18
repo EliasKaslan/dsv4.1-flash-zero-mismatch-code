@@ -770,10 +770,12 @@ def npu_sparse_flash_mla(
         original_kv = original_kv.unsqueeze(2)
     else:
         original_kv = original_kv.unsqueeze(1)
+    # CANN permits non-contiguous leading batches only; cache slices and
+    # compressor views may also carry strided sequence/head axes.
     return _SparseFlashMlaFunction.apply(
-        query,
-        original_kv,
-        compressed_kv,
+        query.contiguous(),
+        original_kv.contiguous(),
+        None if compressed_kv is None else compressed_kv.contiguous(),
         compressed_indices,
         attention_sink.float(),
         softmax_scale,

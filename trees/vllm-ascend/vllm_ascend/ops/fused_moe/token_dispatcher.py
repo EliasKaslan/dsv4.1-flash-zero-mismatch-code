@@ -20,14 +20,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
 from abc import ABC, abstractmethod
 from typing import Generic
 
 import torch
 import torch_npu
+from vllm import envs as vllm_envs
 from vllm.config import get_current_vllm_config
-from vllm.distributed.parallel_state import get_ep_group
+from vllm.distributed.parallel_state import get_dp_group, get_ep_group, get_pcp_group
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.ascend_forward_context import get_mc2_tokens_capacity
 from vllm_ascend.device.device_op import DeviceOperator
@@ -40,6 +43,7 @@ from vllm_ascend.lora.fused_moe import (
     preprocess_lora_indices,
 )
 from vllm_ascend.lora.quant_moe import validate_quant_moe_lora_activation_input
+from vllm_ascend.ops.dsv41_graph_moe import combine_training_expert_slots
 from vllm_ascend.ops.fused_moe.dataclass.token_dispatcher import (
     MoEAllGatherCombineMetadata,
     MoEAllToAllCombineMetadata,
@@ -349,6 +353,9 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
         quant_type = token_dispatch_input.quant.quant_type
         dynamic_scale = token_dispatch_input.routing.pertoken_scale
         unquantized_mxfp4_dispatch = quant_type == QuantType.W4A4MXFP and dynamic_scale is None
+        training_slot_combine = vllm_envs.VLLM_BATCH_INVARIANT and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE
+        if training_slot_combine and quant_type != QuantType.NONE:
+            raise ValueError("DSV41 graph slot combine requires unquantized experts")
         # Without prepare-stage scales, MXFP4 stays unquantized in dispatch and
         # is quantized again inside the MLP path.
         with_quant = token_dispatch_input.quant.dispatch_with_quant and quant_type != QuantType.W8A8FP
@@ -391,8 +398,9 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             hidden_states = hidden_states * topk_weights.to(hidden_states.dtype)
         if expert_map is not None:
             global_num_experts = len(expert_map) + global_redundant_expert_num
-            mask = expert_map[topk_ids] != -1
-            topk_weights = topk_weights * mask
+            if not training_slot_combine:
+                mask = expert_map[topk_ids] != -1
+                topk_weights = topk_weights * mask
             first_expert_idx = get_ep_group().rank_in_group * self.num_experts_local
             last_expert_idx = first_expert_idx + self.num_experts_local
         else:
@@ -423,10 +431,25 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
                 topk_weights=topk_weights,
                 expanded_row_idx=expanded_row_idx,
                 restore_shape=restore_shape,
+                training_slot_combine=training_slot_combine,
             ),
         )
 
     def token_combine(self, hidden_states, combine_metadata, bias=None):
+        if combine_metadata.training_slot_combine:
+            from vllm_ascend.ops.fused_moe.route_overlap import join
+
+            join(combine_metadata.topk_weights)
+            pcp_group = get_pcp_group()
+            group = pcp_group if pcp_group.world_size > 1 else get_dp_group()
+            return combine_training_expert_slots(
+                hidden_states,
+                combine_metadata.expanded_row_idx,
+                combine_metadata.topk_weights,
+                owner_rank=group.rank_in_group,
+                owner_size=group.world_size,
+                reduce_scatter=lambda x: group.reduce_scatter(x, 0),
+            )
         final_hidden_states = DeviceOperator.npu_moe_token_unpermute(
             permuted_tokens=hidden_states,
             sorted_indices=combine_metadata.expanded_row_idx,
@@ -712,6 +735,16 @@ class TokenDispatcherWithAll2AllV(MoETokenDispatcher[MoEAllToAllCombineMetadata]
         combine_metadata: MoEAllToAllCombineMetadata,
     ) -> torch.Tensor:
         # Unpermutation 1: AlltoAll output to output
+        if os.environ.get("VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE") == "1":
+            # Native training retains FP32 routing weights and accumulates the
+            # weighted expert outputs in FP32 before one BF16 conversion.
+            output = torch_npu.npu_moe_token_unpermute(
+                permuted_tokens=permutated_local_input_tokens.float(),
+                sorted_indices=combine_metadata.reversed_local_input_permutation_mapping.to(torch.int32),
+                probs=combine_metadata.topk_weights.float(),
+                restore_shape=combine_metadata.hidden_shape_before_permute,
+            ).to(permutated_local_input_tokens.dtype)
+            return output.view(combine_metadata.hidden_shape)
         output = torch_npu.npu_moe_token_unpermute(
             permuted_tokens=permutated_local_input_tokens,
             sorted_indices=combine_metadata.reversed_local_input_permutation_mapping.to(torch.int32),

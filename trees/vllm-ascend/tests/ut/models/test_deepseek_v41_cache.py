@@ -665,6 +665,29 @@ def test_scatter_cache_sk_consumes_prepared_coordinates_and_preserves_stride(
     assert updates.tolist() == [[9.0, 9.0], [7.0, 8.0]]
 
 
+@pytest.mark.parametrize("coordinate, expected_slot", [([1, 3], 7), ([-1, -1], -1)])
+def test_singleton_bf16_cache_write_uses_physical_row(monkeypatch, coordinate, expected_slot):
+    backing = torch.zeros(4, 4, 1, 8, dtype=torch.bfloat16)
+    cache = backing[1:]
+    values = torch.arange(1, 9, dtype=torch.bfloat16).reshape(1, 8)
+    before = backing.clone()
+    monkeypatch.setattr(dsa_v41.ascend_envs, "VLLM_ASCEND_DSV41_BF16_CACHE", True)
+    profile = SimpleNamespace(device_adaptor_family=dsa_v41.DeviceAdaptorFamily.FP8_OPTIMIZED)
+    monkeypatch.setattr(dsa_v41, "get_current_hardware_profile", lambda: profile)
+
+    def scatter(rows, slots, updates):
+        assert rows.data_ptr() == cache.data_ptr()
+        assert slots.tolist() == [[expected_slot]]
+        if expected_slot >= 0:
+            rows[expected_slot].copy_(updates[0])
+
+    monkeypatch.setattr(dsa_v41.DeviceOperator, "scatter_cache", scatter)
+    scatter_cache_sk(cache, torch.tensor([coordinate], dtype=torch.int32), values)
+    if expected_slot >= 0:
+        before[1 + coordinate[0], coordinate[1], 0].copy_(values[0])
+    assert torch.equal(backing, before)
+
+
 def test_compression_slot_mapping():
     slots = torch.tensor([-1, 0, 1, 62, 63, 320, 321, 383])
     assert compressed_slot_mapping(slots, 2).tolist() == [-1, -1, 0, -1, 31, -1, 160, 191]

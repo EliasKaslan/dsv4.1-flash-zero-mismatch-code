@@ -13,9 +13,9 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-import vllm.envs as envs
 from torch import nn
 from transformers import PretrainedConfig
+from vllm import envs
 from vllm.compilation.decorators import support_torch_compile
 from vllm.config import CUDAGraphMode, ParallelConfig, VllmConfig, get_current_vllm_config
 from vllm.distributed import (
@@ -54,6 +54,7 @@ from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
 from vllm.utils.torch_utils import kv_cache_dtype_str_to_dtype
 
+from vllm_ascend import envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.attention.dsa_v1 import AscendDSAImpl, OProjBufferPool
 from vllm_ascend.attention.dsa_v41 import (
@@ -178,7 +179,12 @@ class DeepseekV41MoE(nn.Module):
         self.is_sequence_parallel = parallel_config.use_sequence_parallel_moe
 
         self.gate = ReplicatedLinear(
-            config.hidden_size, config.n_routed_experts, bias=False, quant_config=None, prefix=f"{prefix}.gate"
+            config.hidden_size,
+            config.n_routed_experts,
+            bias=False,
+            quant_config=None,
+            prefix=f"{prefix}.gate",
+            params_dtype=torch.float32 if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE else None,
         )
         self.gate.precast_fp32_weight = True
 
@@ -252,10 +258,14 @@ class DeepseekV41MoE(nn.Module):
             # DeepSeek V4: normalize top-k weights, then scale routed output.
             # AITER applies routed_scaling_factor internally.
             routed_scaling_factor=self.routed_scaling_factor,
+            apply_routed_scale_to_output=True,
             swiglu_limit=self.swiglu_limit,
             e_score_correction_bias=self.gate.e_score_correction_bias,
             bias_vl=self.gate.bias_vl,
+            # V4.1 uses one input ID for the entire image span. Delimiter
+            # roles are out-of-band and adjacent vocabulary IDs are text.
             image_sentinel_lo=getattr(config, "image_sentinel_base_id", 129257),
+            image_sentinel_count=1,
             enable_eplb=self.enable_eplb,
             num_redundant_experts=self.n_redundant_experts,
             is_sequence_parallel=self.is_sequence_parallel,
@@ -853,6 +863,11 @@ class DeepseekV41DecoderLayer(nn.Module):
 
     def rms_norm_cast(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Normalize once and provide the exact FP32 routing input."""
+        from vllm_ascend import envs as ascend_envs
+
+        if ascend_envs.VLLM_ASCEND_DSV41_ROUNDED_ROUTER_INPUT:
+            normalized = self.post_attention_layernorm(hidden_states)
+            return normalized, normalized.float()
         outputs = DeviceOperator.rms_norm_cast(
             hidden_states, self.post_attention_layernorm.weight, self.post_attention_layernorm.variance_epsilon
         )
@@ -866,6 +881,20 @@ class DeepseekV41DecoderLayer(nn.Module):
         return (pre_mix.unsqueeze(-1) * x.float()).sum(-2).to(x.dtype)
 
     def hc_pre(self, x, hc_fn, hc_scale, hc_base, pre_mix=None):
+        if envs.VLLM_BATCH_INVARIANT:
+            from vllm_ascend.ops.batch_invariant_hc import hc_pre_batch_invariant
+
+            return hc_pre_batch_invariant(
+                x,
+                hc_fn,
+                hc_scale,
+                hc_base,
+                pre_mix,
+                hc_mult=self.hc_mult,
+                hc_sinkhorn_iters=self.hc_sinkhorn_iters,
+                norm_eps=self.norm_eps,
+                hc_eps=self.hc_eps,
+            )
         return torch.ops._C_ascend.npu_hc_pre_v3(
             x,
             hc_fn,
@@ -879,6 +908,12 @@ class DeepseekV41DecoderLayer(nn.Module):
         )
 
     def hc_post(self, x, residual, post, comb):
+        from vllm_ascend import envs as ascend_envs
+
+        if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MHC:
+            from vllm_ascend.ops.batch_invariant_hc import hc_post_training_batch_invariant
+
+            return hc_post_training_batch_invariant(x, residual, post, comb)
         return torch.ops._C_ascend.npu_hc_post(
             x.unsqueeze(0),
             residual.unsqueeze(0),
@@ -1867,7 +1902,9 @@ class AscendDeepseekV41LLMForCausalLM(nn.Module, DeepseekV41MixtureOfExperts, Su
             num_redundant_experts=self.num_redundant_experts,
         )
 
-        params_dict = dict(self.named_parameters())
+        params_dict = vars(self).get("_dsv41_reload_params")
+        if params_dict is None:
+            params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
 
         tp_rank = get_tensor_model_parallel_rank()
@@ -1932,12 +1969,9 @@ class AscendDeepseekV41LLMForCausalLM(nn.Module, DeepseekV41MixtureOfExperts, Su
                 if is_pp_missing_parameter(name, self):
                     continue
                 param = params_dict[name]
-                if enable_dsa_cp():
-                    param.data.copy_(loaded_weight)
-                else:
-                    # Handle attention sinks (distributed across ranks)
-                    narrow_weight = loaded_weight.narrow(0, head_start, heads_per_rank)
-                    param.data.copy_(narrow_weight)
+                weight = loaded_weight if enable_dsa_cp() else loaded_weight.narrow(0, head_start, heads_per_rank)
+                weight_loader = getattr(param, "weight_loader", default_weight_loader)
+                weight_loader(param, weight)
                 loaded_params.add(name)
                 continue
 

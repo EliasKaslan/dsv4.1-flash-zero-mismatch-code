@@ -20,7 +20,6 @@ from typing import Any, AsyncGenerator, Generator
 
 import ray
 import torch
-from mooncake.engine import TransferEngine
 
 try:
     from vllm.distributed.utils import StatelessProcessGroup
@@ -65,6 +64,9 @@ class MooncakeCheckpointEngine(CheckpointEngine):
         device_count = get_torch_device().device_count()
         local_rank = rank % device_count
         get_torch_device().set_device(local_rank)
+
+        # Import the optional native engine only when this backend is selected.
+        from mooncake.engine import TransferEngine
 
         self.engine = TransferEngine()
         hostname = ray.util.get_node_ip_address().strip("[]")

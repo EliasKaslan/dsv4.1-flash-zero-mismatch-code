@@ -42,6 +42,7 @@ from fsdp_turbo.distributed.fine_grained_fully_shard.state import (
     AllGatherState,
     ReduceScatterState,
 )
+from fsdp_turbo.utils.env import grad_pin_max_shard_bytes
 
 
 def _get_foreach_reduce_sig() -> inspect.Signature:
@@ -77,7 +78,24 @@ def _call_foreach_reduce(**kwargs: Any):
     """
     valid = _FOREACH_REDUCE_SIG.parameters
     filtered = {k: v for k, v in kwargs.items() if k in valid}
-    return foreach_reduce(**filtered)
+    limit = grad_pin_max_shard_bytes()
+    if not limit:
+        return foreach_reduce(**filtered)
+    # PyTorch uses this flag inside foreach_reduce only for the first D2H
+    # gradient copy and records its completion event on the actual FSDPParam.
+    # Keep subsequent accumulation and persistent parameter storage unchanged.
+    eligible = [
+        param for param in filtered["fsdp_params"]
+        if param.offload_to_cpu and not param.pin_memory and param.sharded_param.grad is None
+        and param.sharded_size.numel() * param.sharded_param.element_size() <= limit
+    ]
+    for param in eligible:
+        param.pin_memory = True
+    try:
+        return foreach_reduce(**filtered)
+    finally:
+        for param in eligible:
+            param.pin_memory = False
 
 
 class FSDPParamGroup(PyTorchFSDPParamGroup):
@@ -116,6 +134,10 @@ class FSDPParamGroup(PyTorchFSDPParamGroup):
             return  # no preceding unshard
 
         if self.mesh_info.shard_mesh_size == 1:
+            if hasattr(self, "_ref_materializations"):
+                self._ref_materializations += 1
+                if self._ref_materializations == 1:
+                    self._ref_capture_source(self.fsdp_params)
             for fsdp_param in self.fsdp_params:
                 src = fsdp_param._sharded_local_tensor
                 existing = getattr(fsdp_param, '_unsharded_param', None)

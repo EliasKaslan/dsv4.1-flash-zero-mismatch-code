@@ -15,6 +15,8 @@
 # This file is a part of the vllm-ascend project.
 #
 
+import os
+
 import torch
 import torch_npu
 from vllm.model_executor.layers.activation import (
@@ -41,15 +43,42 @@ class AscendSiluAndMul(SiluAndMul):
 
 
 class AscendSiluAndMulWithClamp(SiluAndMulWithClamp):
+    def forward_native(self, x: torch.Tensor) -> torch.Tensor:
+        from vllm_ascend import envs as ascend_envs
+
+        if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE and self.alpha == 1.0 and self.beta == 0.0 and x.numel():
+            import torch_npu
+
+            gate, up = x.float().chunk(2, dim=-1)
+            packed = torch.cat(
+                (gate.clamp(max=self.swiglu_limit), up.clamp(min=-self.swiglu_limit, max=self.swiglu_limit)), dim=-1
+            )
+            return torch_npu.npu_swiglu(packed, dim=-1).to(x.dtype)
+        return super().forward_native(x)
+
     def forward_oot(self, x: torch.Tensor) -> torch.Tensor:
-        # Dispatched through the device adaptor: A5 and 310P keep an eager fallback here.
+        from vllm_ascend import envs as ascend_envs
+
+        training_math = ascend_envs.VLLM_ASCEND_DSV41_TRAINING_MOE_COMBINE and self.alpha == 1.0 and self.beta == 0.0
+        if (
+            training_math and os.getenv("VLLM_ASCEND_DSV41_SMALL_MOE") == "1"
+            and x.device.type == "npu" and x.dtype == torch.bfloat16 and x.ndim == 2
+            and x.shape[1] == 4608 and 0 < x.shape[0] <= 32 and x.is_contiguous()
+            and not x.requires_grad and self.swiglu_limit == 10.0
+        ):
+            from vllm_ascend.ops.triton import dsv41_small_moe as fast
+
+            fast.mark("shared", x.shape[0])
+            packed = fast.clip(x, self.swiglu_limit, torch.float32)
+            return torch_npu.npu_swiglu(packed, dim=-1).to(x.dtype)
+        # Dense/shared training experts evaluate SwiGLU in FP32 before BF16.
         out = DeviceOperator.clipped_swiglu(
-            x,
+            x.float() if training_math else x,
             swiglu_limit=self.swiglu_limit,
             swiglu_alpha=self.alpha,
             swiglu_beta=self.beta,
         )
-        return out
+        return out.to(x.dtype) if training_math else out
 
 
 class AscendSwigluOAIAndMul:

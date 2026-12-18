@@ -24,6 +24,8 @@ from vllm.models.deepseek_v41.common.mm_preprocess import (
 )
 from vllm.multimodal import MULTIMODAL_REGISTRY
 
+from vllm_ascend.ascend_config import get_ascend_config
+
 from .model import AscendDeepseekV41LLMForCausalLM
 from .vision import DeepseekV41Aligner, DeepseekV41ViT
 
@@ -71,6 +73,12 @@ class AscendDeepseekV41ForCausalLM(
             config.mm_prefix_clamp_sliding_window = True
         self.config = config
         self.multimodal_config = model_config.multimodal_config
+        rl_config = get_ascend_config().rl_config
+        self._policy_image_token_id = (
+            getattr(config, "image_token_id", None)
+            if config.vision_n_layers > 0 and rl_config.enabled and rl_config.enable_batch_invariant
+            else None
+        )
 
         image_enabled = config.vision_n_layers > 0 and self.multimodal_config.get_limit_per_prompt("image") > 0
         with self._mark_tower_model(vllm_config, {"image"}):
@@ -284,7 +292,13 @@ class AscendDeepseekV41ForCausalLM(
         )
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
-        return self.language_model.compute_logits(hidden_states)
+        logits = self.language_model.compute_logits(hidden_states)
+        token_id = self._policy_image_token_id
+        if logits is not None and token_id is not None and 0 <= token_id < logits.shape[-1]:
+            # The visual placeholder is input-only. Match the actor's policy
+            # support before both prompt and decode raw logprob normalization.
+            logits[..., token_id] = float("-inf")
+        return logits
 
     def get_expert_mapping(self) -> list[tuple[str, str, int, str]]:
         return self.language_model.get_expert_mapping()
@@ -299,7 +313,9 @@ class AscendDeepseekV41ForCausalLM(
         self,
         weights: Iterable[tuple[str, torch.Tensor]],
     ) -> set[str]:
-        params = dict(self.named_parameters())
+        params = vars(self).get("_dsv41_reload_params")
+        if params is None:
+            params = dict(self.named_parameters())
         loaded_vision: set[str] = set()
 
         def language_weights() -> Iterator[tuple[str, torch.Tensor]]:

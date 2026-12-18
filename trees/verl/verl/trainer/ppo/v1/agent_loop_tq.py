@@ -121,9 +121,15 @@ class AgentLoopWorkerTQ(AgentLoopWorker):
 
             tasks = []
             for i in range(n):
+                params = dict(run_sampling_params)
+                if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1" and not trajectory["validate"]:
+                    from verl.experimental.agent_loop.agent_loop import _trajectory_sampling_seed
+                    params["seed"] = _trajectory_sampling_seed(
+                        config.seed, int(prompt["global_steps"]), int(prompt["extra_info"]["index"]) * n + i
+                    )
                 task = asyncio.create_task(
                     self._run_agent_loop(
-                        run_sampling_params, trajectory=trajectory, trace=trace, session_id=i, **prompt
+                        params, trajectory=trajectory, trace=trace, session_id=i, **prompt
                     )
                 )
                 tasks.append(task)
@@ -131,6 +137,9 @@ class AgentLoopWorkerTQ(AgentLoopWorker):
             # Publish a terminal status only after every session settles, so no sibling can write after
             # ReplayBuffer clears a failed group.
             session_errors = await _settle_session_tasks(tasks)
+            if session_errors and os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+                from verl.utils.debug.dsv41_async_guard import fatal
+                fatal(session_errors[0])
             if session_errors:
                 for error in session_errors:
                     logger.error(
@@ -142,6 +151,9 @@ class AgentLoopWorkerTQ(AgentLoopWorker):
                 status = "finished"
             await tq.async_kv_put(key=uid, partition_id=partition_id, tag={"status": status})
         except Exception as e:
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+                from verl.utils.debug.dsv41_async_guard import fatal
+                fatal(f"Agent loop failed for {uid}")
             logger.exception(f"Error in _run_prompt: {e}")
             if tasks:
                 await _settle_session_tasks(tasks)
@@ -218,6 +230,10 @@ class AgentLoopWorkerTQ(AgentLoopWorker):
                     "max_global_steps": field["extra_fields"].get("max_global_steps"),
                 }
             )
+
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1" and not validate:
+                from verl.utils.debug.dsv41_async_guard import tag
+                tags[-1]["dsv41_receipt"] = tag(field, field["extra_fields"].pop("dsv41_parts"))
 
         await tq.async_kv_batch_put(
             keys=keys,

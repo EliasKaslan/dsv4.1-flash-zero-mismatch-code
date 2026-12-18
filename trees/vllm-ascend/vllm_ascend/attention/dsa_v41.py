@@ -28,8 +28,10 @@ from vllm.v1.attention.backend import (
 )
 from vllm.v1.kv_cache_interface import CircularBufferSpec
 
+import vllm_ascend.envs as ascend_envs
 from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.attention.dsa_v1 import build_dspark_swa_indices, dsv4_dsa_overlap_stream
+from vllm_ascend.attention.sparse_flash_mla import sparse_flash_mla, sparse_flash_mla_metadata
 from vllm_ascend.core.kv_cache_interface import (
     AscendMLAAttentionSpec,
     AscendSlidingWindowMLASpec,
@@ -37,6 +39,7 @@ from vllm_ascend.core.kv_cache_interface import (
     get_storage_block_size,
 )
 from vllm_ascend.device.device_op import DeviceOperator
+from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, HardwareCapability, get_current_hardware_profile
 from vllm_ascend.ops.rope_dsv4 import (
     get_cos_and_sin_dsa,
     get_full_cos_and_sin_dsa_for_layer,
@@ -54,6 +57,8 @@ from vllm_ascend.worker.device_metadata import (
     wait_for_device_metadata,
 )
 
+# CANN 9.2 SparseFlashMla uses 2048 int32 metadata entries for BF16 KV.
+V41_BF16_METADATA_BUFFER_SIZE = 2048
 V41_METADATA_BUFFER_SIZE = 1024
 
 
@@ -245,6 +250,20 @@ class DeepseekV41PreparedIndexer:
     quantize_done: Any = None
 
 
+def _small_bf16_slots(src, positions, common, n, reqs, actual, page, ratio, skip, coords, flat):
+    if src.device.type != "npu" or not 0 < n <= 128:
+        return None
+    from vllm_ascend.ops.triton.dsv41_bf16_slots import prepare
+
+    result = prepare(src, positions, getattr(common, "query_start_loc", None), n, reqs, actual,
+                     page, ratio, skip, coords[:n], flat[:n])
+    if result is not None and n == 24:
+        from vllm_ascend.ops.triton.dsv41_small_moe import mark
+
+        mark("bf16-slots-c" + str(ratio), n)
+    return result
+
+
 def compressed_slot_mapping(slot_mapping: torch.Tensor, ratio: int) -> torch.Tensor:
     """Convert original-token physical slots to completed compressed slots.
 
@@ -286,12 +305,57 @@ def scatter_cache_sk(
 
     V4.1 cache planes can be views into a larger layer-outermost slot, so the
     physical page stride is not necessarily the contiguous stride implied by
-    the plane shape. ``npu_scatter_nd_update_sk`` preserves that stride and
-    treats the builder's ``[-1, -1]`` coordinates as skipped rows, matching V4.
+    the plane shape. Training-indexer mode uses generic in-place scatter where
+    the hardware profile rejects strided SK stores. Map logical rows into the
+    original contiguous storage and use the device's row-store skip contract.
+    Fixed-shape indexing supports FULL graph replay without a host readback or
+    data-dependent boolean filtering. The destination retains its storage alias.
     """
     cache = cache.squeeze(-2)
     indices = slot_mapping[: values.shape[0]]
     updates = values.to(cache.dtype).contiguous()
+    import os
+
+    if (
+        os.getenv("VLLM_ASCEND_DSV41_ROUTE_TILES") == "1"
+        and ascend_envs.VLLM_ASCEND_DSV41_TRAINING_INDEXER
+        and ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE
+        and cache.device.type == "npu" and cache.dtype == torch.bfloat16
+        and cache.ndim == 3 and cache.shape[1] in (64, 128)
+        and cache.shape[2] in (128, 512) and cache.stride(2) == 1
+        and indices.shape == (values.shape[0], 2) and indices.stride(1) == 1
+        and indices.dtype in (torch.int32, torch.int64) and indices.device == cache.device
+        and updates.device == cache.device and updates.numel() == values.shape[0] * cache.shape[2]
+        and 1 < values.shape[0] <= 32
+    ):
+        from vllm_ascend.ops.triton.dsv41_route_tiles import write_cache
+        from vllm_ascend.ops.triton.dsv41_small_moe import mark
+
+        mark("cache-store", cache.shape[2])
+        write_cache(cache, indices, updates)
+        return
+    if (
+        ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE
+        and updates.shape[0] == 1
+        and cache.is_contiguous()
+        and get_current_hardware_profile().device_adaptor_family == DeviceAdaptorFamily.FP8_OPTIMIZED
+    ):
+        # A singleton SK update on A5 can write to the start of the page
+        # instead of the specified row. PA accepts an absolute row and
+        # preserves the negative-slot skip used for padded graph requests.
+        slots = indices[:, :1].long() * cache.shape[1] + indices[:, 1:]
+        slots = torch.where((indices >= 0).all(dim=1, keepdim=True), slots, -1)
+        DeviceOperator.scatter_cache(cache.view(-1, cache.shape[-1]), slots, updates)
+        return
+    if (
+        ascend_envs.VLLM_ASCEND_DSV41_TRAINING_INDEXER
+        and not cache.is_contiguous()
+        and not get_current_hardware_profile().supports(HardwareCapability.SCATTER_ND_STRIDED_CACHE_STORE)
+    ):
+        from vllm_ascend.ops.dsv41_cache_store import scatter_strided_cache_rows
+
+        scatter_strided_cache_rows(cache, indices, updates)
+        return
     torch.ops._C_ascend.npu_scatter_nd_update_sk(cache, indices, updates)
 
 
@@ -472,6 +536,8 @@ class AscendDSAV41Impl:
         )
 
     def _quantize_indexer_query(self, attn, prepared, metadata):
+        if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_INDEXER:
+            return
         if not self._should_quantize_indexer(prepared, metadata):
             return
         main_stream = torch.npu.current_stream()
@@ -635,6 +701,9 @@ class AscendDSAV41Impl:
         assert prepared_indexer is not None
         if prepared_indexer.quantize_done is not None:
             torch.npu.current_stream().wait_event(prepared_indexer.quantize_done)
+        candidate_buffer = shared.candidates[: hidden_states.shape[0]]
+        if ascend_envs.VLLM_ASCEND_DSV41_COMPACT_INDEX_CANDIDATES and attn.indexer.training_indexer:
+            candidate_buffer = candidate_buffer[..., : attn.indexer.candidate_capacity]
         selected, candidates = attn.indexer.select_projected(
             prepared_indexer.query,
             prepared_indexer.weights,
@@ -645,9 +714,9 @@ class AscendDSAV41Impl:
             query_scale=prepared_indexer.query_scale,
             is_candidate_source=self.role.is_candidate_source,
             uses_candidate_filter=self.role.uses_candidate_filter,
-            candidate_topk_blocks=self.topology.candidate_topk_blocks,
+            candidate_topk_blocks=candidate_buffer.shape[-1],
             candidate_block_size=self.topology.candidate_block_size,
-            candidates=shared.candidates[: hidden_states.shape[0]],
+            candidates=candidate_buffer,
             candidate_lengths=(
                 None if shared.candidate_lengths is None else shared.candidate_lengths[: hidden_states.shape[0]]
             ),
@@ -660,7 +729,7 @@ class AscendDSAV41Impl:
         elif not getattr(attn, "uses_a5_packed_cache", False):
             shared.topk_indices[: selected.shape[0]].copy_(selected)
         if self.role.is_candidate_source:
-            shared.candidates[: candidates.shape[0]].copy_(candidates)
+            candidate_buffer[: candidates.shape[0]].copy_(candidates)
         return shared.topk_indices[: hidden_states.shape[0]]
 
     def _forward_attention(self, attn, q, metadata, compressed_indices, *, source_cache=None):
@@ -715,7 +784,10 @@ class AscendDSAV41Impl:
             swa_cache = swa_cache.reshape(-1, metadata.swa.storage_block_size, 1, swa_cache.shape[-1])
             ori_block_table = metadata.swa.replay_block_table
             seq_lens = metadata.swa.replay_seq_lens
-        output, _ = torch.ops._C_ascend.npu_sparse_flash_mla(
+        attention_op = (
+            sparse_flash_mla if ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE else torch.ops._C_ascend.npu_sparse_flash_mla
+        )
+        output, _ = attention_op(
             q,
             ori_kv=swa_cache,
             cmp_kv=source_cache,
@@ -857,7 +929,13 @@ class AscendDSAV41MetadataBuilder(AttentionMetadataBuilder[AscendDSAV41Metadata]
         self._dspark_swa_lengths = None
         self._cache_seq_lens = torch.zeros(max_reqs, dtype=torch.int32, device=device)
         self._cmp_residual = torch.zeros(max_reqs, dtype=torch.int32, device=device)
-        self._smla_metadata = torch.zeros(query_metadata_size, dtype=torch.int32, device=device)
+        self._smla_metadata = torch.zeros(
+            V41_BF16_METADATA_BUFFER_SIZE
+            if build_query_metadata and ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE
+            else query_metadata_size,
+            dtype=torch.int32,
+            device=device,
+        )
         self._qli_metadata = torch.zeros(query_metadata_size, dtype=torch.int32, device=device)
         if self._supports_device_ops and self._uses_a5_packed_cache and self._cache_kind == "swa":
             self._a5_causal_swa_indices = torch.empty((max_tokens, 1, window_size), dtype=torch.int32, device=device)
@@ -1083,6 +1161,12 @@ class AscendDSAV41MetadataBuilder(AttentionMetadataBuilder[AscendDSAV41Metadata]
                         coordinates_output=self._slot_mapping_2d[:num_input_tokens],
                         flat_output=self._flat_slot_mapping[:num_input_tokens],
                     )
+                elif (fast_slots := _small_bf16_slots(
+                    active_slots, positions, common, num_input_tokens, num_actual_reqs, num_actual_tokens,
+                    storage_block_size, ratio if compressed else 1, kwargs.get("skip_ring_state_update", False),
+                    self._slot_mapping_2d, self._flat_slot_mapping,
+                )) is not None:
+                    prepared_slots, prepared_flat_slots = fast_slots
                 else:
                     if compressed and ratio != 1:
                         active_slots = compressed_slot_mapping(active_slots, ratio)
@@ -1317,7 +1401,12 @@ class AscendDSAV41MetadataBuilder(AttentionMetadataBuilder[AscendDSAV41Metadata]
                 if num_actual_tokens == 0:
                     self._smla_metadata.zero_()
                     return
-                value = torch.ops._C_ascend.npu_sparse_flash_mla_metadata(
+                metadata_op = (
+                    sparse_flash_mla_metadata
+                    if ascend_envs.VLLM_ASCEND_DSV41_BF16_CACHE
+                    else torch.ops._C_ascend.npu_sparse_flash_mla_metadata
+                )
+                value = metadata_op(
                     n_local_heads,
                     1,
                     head_dim,

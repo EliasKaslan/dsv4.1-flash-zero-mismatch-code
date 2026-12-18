@@ -22,6 +22,9 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 from fsdp_turbo.ops.registry import register_op
+from fsdp_turbo.utils.env import mhc_batch_invariant
+
+MHC_ROWS_PER_LAUNCH = 128
 
 
 class _MhcOps:
@@ -202,6 +205,83 @@ class _MhcPreSinkhornPremixFunction(torch.autograd.Function):
         )
 
 
+class _RowTiles(torch.autograd.Function):
+    """The six disjoint slices need only one concatenation in backward."""
+    @staticmethod
+    def forward(ctx, value):
+        ctx.set_materialize_grads(False)
+        return value.split(128, dim=0)
+
+    @staticmethod
+    def backward(ctx, *pieces):
+        # SliceBackward originally added positive zeros outside each tile.
+        # Retain the resulting sign of exact zeros, including incoming -0.
+        live = [p for p in pieces if p is not None]
+        if not live:
+            return None
+        joined = torch.cat([p if p is not None else torch.zeros_like(live[0])
+                            for p in pieces], dim=0)
+        return joined.add_(0.0) if len(live) > 1 else joined
+
+
+class _SavedTile(torch.autograd.Function):
+    """Retain one original 128-row autograd edge per tile and its native backward."""
+    @staticmethod
+    def forward(ctx, x, phi, alpha, bias, premix, hc_eps, tile):
+        ctx.save_for_backward(x, phi, alpha, bias, premix, *tile[3:])
+        ctx.hc_eps = hc_eps
+        ctx.set_materialize_grads(False)
+        return tile[:4]
+
+    @staticmethod
+    def backward(ctx, *grads):
+        values = _MhcPreSinkhornPremixFunction.backward(ctx, *grads)
+        return (*values[:5], None, None)
+
+
+class _WideOutputs(torch.autograd.Function):
+    """Expose the original full outputs with exactly the six tile gradient edges.
+
+    No extra saved tensors. Preserve missing gradients and pass row views in
+    tile-major order to the original backward nodes, including under checkpoint.
+    """
+    @staticmethod
+    def forward(ctx, full, *edges):
+        ctx.set_materialize_grads(False)
+        return full
+
+    @staticmethod
+    def backward(ctx, *grads):
+        columns = [g.split(128, dim=0) if g is not None else (None,) * 6 for g in grads]
+        return (None, *(g for tile in zip(*columns) for g in tile))
+
+
+def _wide_pre(x, phi, alpha, bias, mix, mult, iters, eps, norm_eps):
+    # Keep the original gradient node order. Only the forward is coalesced.
+    with torch.no_grad():
+        outputs = _get_mhc_ops().pre(x, phi, alpha, bias, mix, mult, iters, eps, norm_eps, True)
+    if not torch.is_grad_enabled():
+        return tuple(outputs[:4])
+    parts = []
+    xs = _RowTiles.apply(x)
+    mixes = _RowTiles.apply(mix)
+    # [iteration, row, ...] -> [tile, iteration, row_in_tile, ...].
+    # One contiguous copy per saved tensor retains the original tile layout.
+    saved = [t.unflatten(1, (6, 128)).transpose(0, 1).contiguous().unbind(0)
+             for t in outputs[6:]]
+    for i in range(6):
+        sl = slice(i * 128, (i + 1) * 128)
+        tile = tuple(t[sl] for t in outputs[:6]) + tuple(t[i] for t in saved)
+        parts.append(_SavedTile.apply(xs[i], phi, alpha, bias, mixes[i], eps, tile))
+    return _WideOutputs.apply(tuple(outputs[:4]), *(t for tile in parts for t in tile))
+
+
+@lru_cache(maxsize=2)
+def _mark_wide(grad):
+    print("[mhc-wide] rows=768 backward_tile=128 join_grad=1 grad=", grad, flush=True)
+    print(f"[mhc-reuse] rows=768 grad={int(grad)}", flush=True)
+
+
 class _MhcPostFunction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, residual, h_res, h_out, h_post):
@@ -258,7 +338,7 @@ def mhc_pre_sinkhorn_premix(
     Long sequences use recomputed token tiles to bound FP32 activation memory.
     """
     _validate_pre_inputs(x, phi, alpha, bias, premix, hc_mult, num_iters)
-    if sequence_tile_size and x.shape[1] > sequence_tile_size:
+    if sequence_tile_size and x.shape[1] > sequence_tile_size and not mhc_batch_invariant():
         phi = phi.float().contiguous()
         alpha = alpha.float().contiguous()
         bias = bias.float().contiguous()
@@ -300,15 +380,46 @@ def mhc_pre_sinkhorn_premix(
         premix.float().contiguous(),
     )
 
-    h_in, h_post, h_res, h_pre = _MhcPreSinkhornPremixFunction.apply(
-        *contiguous_inputs,
-        hc_mult,
-        num_iters,
-        hc_eps,
-        norm_eps,
-    )
+    if mhc_batch_invariant() and x.numel():
+        flat_x = contiguous_inputs[0].reshape(-1, hc_mult, x.shape[-1])
+        flat_mix = contiguous_inputs[-1].reshape(-1, hc_mult)
+        if (flat_x.shape == (768, 4, 5120) and flat_x.dtype == torch.bfloat16
+                and flat_x.device.type == "npu" and hc_mult == 4 and num_iters == 20
+                and MHC_ROWS_PER_LAUNCH == 128):
+            _mark_wide(torch.is_grad_enabled())
+            a, b, c, d = _wide_pre(flat_x, *contiguous_inputs[1:4], flat_mix,
+                                    hc_mult, num_iters, hc_eps, norm_eps)
+            lead = x.shape[:-2]
+            return (a.reshape(*lead, 5120), b.reshape(*lead, 4),
+                    c.reshape(*lead, 4, 4), d.reshape(*lead, 4))
+        parts = []
+        for start in range(0, flat_x.shape[0], MHC_ROWS_PER_LAUNCH):
+            block_x = flat_x[start:start + MHC_ROWS_PER_LAUNCH]
+            block_mix = flat_mix[start:start + MHC_ROWS_PER_LAUNCH]
+            rows = block_x.shape[0]
+            padding = MHC_ROWS_PER_LAUNCH - rows
+            if padding:
+                block_x = torch.cat((block_x, block_x.new_zeros((padding, *block_x.shape[1:]))))
+                block_mix = torch.cat((block_mix, block_mix.new_zeros((padding, hc_mult))))
+            values = _MhcPreSinkhornPremixFunction.apply(
+                block_x, *contiguous_inputs[1:4], block_mix,
+                hc_mult, num_iters, hc_eps, norm_eps,
+            )
+            parts.append(tuple(value[:rows] for value in values))
+        merged = tuple(torch.cat(values, dim=0) for values in zip(*parts))
+        leading = x.shape[:-2]
+        h_in = merged[0].reshape(*leading, x.shape[-1])
+        h_post = merged[1].reshape(*leading, hc_mult)
+        h_res = merged[2].reshape(*leading, hc_mult * hc_mult)
+        operator_h_pre = merged[3].reshape(*leading, hc_mult)
+    else:
+        h_in, h_post, h_res, operator_h_pre = _MhcPreSinkhornPremixFunction.apply(
+            *contiguous_inputs, hc_mult, num_iters, hc_eps, norm_eps,
+        )
 
-    return h_in, h_post, h_res.unflatten(-1, (hc_mult, hc_mult)), h_pre
+    # The native backward consumes grad_h_pre exactly once. Keeping this edge
+    # inside the autograd Function also lets checkpoint discard its saved tensors.
+    return h_in, h_post, h_res.unflatten(-1, (hc_mult, hc_mult)), operator_h_pre
 
 
 @register_op("mhc_post", "ascendc", devices=("npu",))

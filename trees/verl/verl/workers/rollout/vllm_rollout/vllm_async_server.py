@@ -178,7 +178,11 @@ class vLLMHttpServer:
         self._resume_event.set()
 
         # used for http server
-        self._server_address = ray.util.get_node_ip_address().strip("[]")
+        from verl.utils.dsv41_network import configure_vllm_network_address
+
+        self._server_address = configure_vllm_network_address(
+            ray.util.get_node_ip_address().strip("[]")
+        )
         self._server_port = None
 
         # used for controlling vllm server profiler
@@ -195,6 +199,7 @@ class vLLMHttpServer:
         # holding global ranks 0 and 8 (replicas 0 and 1), not replica indices 0 and 8.
         self.replica_world_size = (
             self.config.tensor_model_parallel_size
+            * self.config.prefill_context_parallel_size
             * self.config.data_parallel_size
             * self.config.pipeline_model_parallel_size
         )
@@ -368,6 +373,11 @@ class vLLMHttpServer:
             "compilation_config": compilation_config,
             **engine_kwargs,
         }
+        if self.config.prefill_context_parallel_size > 1:
+            pcp_size = self.config.prefill_context_parallel_size
+            if int(args.get("prefill_context_parallel_size", pcp_size)) != pcp_size:
+                raise ValueError("engine_kwargs.vllm.prefill_context_parallel_size conflicts with rollout topology")
+            args["prefill_context_parallel_size"] = pcp_size
 
         # update profiler args, only on the replica that will actually be profiled: configuring
         # the engine profiler everywhere makes every replica log that profiling is enabled while
@@ -402,13 +412,14 @@ class vLLMHttpServer:
             )
 
         if self.config.data_parallel_size > 1:
-            assert self.gpus_per_node % self.config.tensor_model_parallel_size == 0, (
-                "gpus_per_node should be divisible by tensor_model_parallel_size"
+            ranks_per_dp = self.config.tensor_model_parallel_size * self.config.prefill_context_parallel_size
+            assert self.gpus_per_node % ranks_per_dp == 0, (
+                "gpus_per_node should be divisible by tensor_model_parallel_size * prefill_context_parallel_size"
             )
-            data_parallel_size_local = self.gpus_per_node // self.config.tensor_model_parallel_size
-            assert len(self.workers) == data_parallel_size_local * self.config.tensor_model_parallel_size, (
+            data_parallel_size_local = self.gpus_per_node // ranks_per_dp
+            assert len(self.workers) == data_parallel_size_local * ranks_per_dp, (
                 f"num workers ({len(self.workers)}) should be equal to "
-                f"dp_size_local ({data_parallel_size_local}) * tp_size ({self.config.tensor_model_parallel_size})"
+                f"dp_size_local ({data_parallel_size_local}) * ranks_per_dp ({ranks_per_dp})"
             )
             dp_args = {
                 "data_parallel_size": self.config.data_parallel_size,
@@ -694,6 +705,7 @@ class vLLMHttpServer:
         while self._submission_paused:
             logger.debug("parking request %s until weight sync completes", request_id)
             await self._resume_event.wait()
+        admission_version = self.global_steps
         self._admitting += 1
 
         with RLInsightLogger.trace_state("vllm_generate", state_lane_id=f"replica_{self.replica_rank}"):
@@ -719,7 +731,7 @@ class vLLMHttpServer:
                     self._admitting -= 1
             assert final_res is not None
 
-        extra_fields = {"global_steps": self.global_steps}
+        extra_fields = {"global_steps": admission_version if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1" else self.global_steps}
         # Handle abort case: when the request is aborted by pause_generation(abort),
         # outputs may be empty. Return empty results with stop_reason="aborted"
         # instead of crashing with "IndexError: list index out of range".
@@ -1306,7 +1318,7 @@ class vLLMHttpServer:
         MTP drafter-only weights are initialized by vLLM and are not guaranteed
         to be restored by actor weight sync after level 2 sleep discards them.
         lora only update adapter weights, so set sleep level to 1.
-        vllm_ascend not support sleep_level now. Enabling EP during training may lead to accuracy issues.
+        Ascend defaults to level 1; full-weight runs may opt in to level 2.
         """
         mtp_config = getattr(self.config, "mtp", None)
         mtp_rollout_enabled = (
@@ -1319,8 +1331,16 @@ class vLLMHttpServer:
         override = os.getenv("MY_ENV_DSV41_SLEEP_LEVEL", "").strip()
         if override in ("1", "2") and not mtp_rollout_enabled and not self.lora_as_adapter:
             return int(override)
-        if mtp_rollout_enabled or self.lora_as_adapter or is_torch_npu_available(check_device=False):
+        if mtp_rollout_enabled or self.lora_as_adapter:
             return 1
+        if is_torch_npu_available(check_device=False):
+            # Opt in only for full-weight DeepSeek runs on the local Ascend
+            # backend, which saves/restores buffers for level 2. Avoid the
+            # large pinned-host weight backup used by level 1.
+            level = os.environ.get("VERL_DSV41_NPU_SLEEP_LEVEL", "1")
+            if level not in ("1", "2"):
+                raise ValueError("VERL_DSV41_NPU_SLEEP_LEVEL must be 1 or 2")
+            return int(level)
         return 2
 
     async def _sleep_hybrid(self):
@@ -1375,12 +1395,19 @@ class vLLMReplica(RolloutReplica):
 
         # create server actor in each node with node affinity and cuda visible devices
         nnodes, gpus_per_replica_node = self.nnodes, self.gpus_per_replica_node
+        seen_nodes = set()
         for node_rank in range(nnodes):
-            workers = self.workers[node_rank * gpus_per_replica_node : (node_rank + 1) * gpus_per_replica_node]
-            node_cuda_visible_devices = ",".join(
-                worker_cuda_visible_devices[node_rank * gpus_per_replica_node : (node_rank + 1) * gpus_per_replica_node]
-            )
-            node_id = worker_node_ids[node_rank * gpus_per_replica_node]
+            start = node_rank * gpus_per_replica_node
+            end = start + gpus_per_replica_node
+            workers = self.workers[start:end]
+            node_devices = worker_cuda_visible_devices[start:end]
+            node_id = worker_node_ids[start]
+            if set(worker_node_ids[start:end]) != {node_id} or node_id in seen_nodes:
+                raise ValueError("Rollout worker ranks must be in contiguous groups on distinct Ray nodes")
+            if len(set(node_devices)) != gpus_per_replica_node:
+                raise ValueError("Each rollout worker on a Ray node must own a distinct device")
+            seen_nodes.add(node_id)
+            node_cuda_visible_devices = ",".join(node_devices)
             prefix = self._get_server_name_prefix()
             if self.is_reward_model:
                 name = f"{prefix}server_reward_{self.replica_rank}_{node_rank}{self.name_suffix}"
@@ -1398,8 +1425,9 @@ class vLLMReplica(RolloutReplica):
                 **{
                     k: v
                     for k, v in os.environ.items()
-                    if k.startswith(("VA_V41_", "VERL_DSV41_"))
+                    if k.startswith(("VA_V41_", "VERL_DSV41_", "VLLM_ASCEND_DSV41_", "FSDP_TURBO_"))
                 },
+                "VLLM_ASCEND_DISABLE_CUSTOM_OP_ENV": "0",
                 # [2026-10-25 全量模型跨机 DP] trainer 与 engine 同卡不同进程，HCCL 端口段必须分离：
                 # 10-19 15 机全量模型 v9 实测 trainer FSDP all-gather 与 engine 初始化抢同一端口，
                 # 报 Communication_Error_Bind_IP_Port(EI0020)（worklog_dsv41_16nodes_1019.md 01:40）。
@@ -1419,8 +1447,15 @@ class vLLMReplica(RolloutReplica):
                 logger.warning(
                     "[VA_V41 replica env probe] node_rank=%s passthrough=%s",
                     node_rank,
-                    {k: v for k, v in env_vars.items() if k.startswith(("VA_V41_", "VERL_DSV41_"))},
+                    {k: v for k, v in env_vars.items() if k.startswith(("VA_V41_", "VERL_DSV41_", "VLLM_ASCEND_DSV41_", "FSDP_TURBO_"))},
                 )
+            # Colocated training and serving must not bind the same HCCL ports.
+            # Apply before the serving actor imports/initializes the NPU runtime.
+            for port_env in ("HCCL_NPU_SOCKET_PORT_RANGE", "HCCL_HOST_SOCKET_PORT_RANGE"):
+                rollout_range = os.environ.get(f"VERL_ROLLOUT_{port_env}")
+                if rollout_range:
+                    env_vars[port_env] = rollout_range
+
             server = self.server_class.options(
                 scheduling_strategy=ray.util.scheduling_strategies.NodeAffinitySchedulingStrategy(
                     node_id=node_id,

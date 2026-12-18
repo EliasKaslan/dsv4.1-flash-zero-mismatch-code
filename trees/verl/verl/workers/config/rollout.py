@@ -173,6 +173,7 @@ class RolloutConfig(BaseConfig):
     # Random seed for rollout. Used as the seed for vLLM sampling and
     # enable_full_determinism() when full_determinism is True.
     seed: int = 42
+    seed_per_request: bool = False
 
     # Early termination threshold for multi-turn rollout in sglang.
     # Abort remaining requests when (1 - over_sample_rate) * total_requests are completed.
@@ -191,6 +192,7 @@ class RolloutConfig(BaseConfig):
     data_parallel_size: int = 1
     expert_parallel_size: int = 1
     tensor_model_parallel_size: int = 2
+    prefill_context_parallel_size: int = 1
     pipeline_model_parallel_size: int = 1
     moe_tensor_parallel_size: int = 1
     max_num_batched_tokens: int = 8192
@@ -291,9 +293,15 @@ class RolloutConfig(BaseConfig):
                 stacklevel=2,
             )
 
+        if self.prefill_context_parallel_size < 1:
+            raise ValueError("prefill_context_parallel_size must be positive")
+        if self.prefill_context_parallel_size > 1 and self.name != "vllm":
+            raise ValueError("prefill context parallelism requires a vLLM rollout")
         if self.name != "trtllm" and self.expert_parallel_size > 1:
-            assert self.expert_parallel_size == (self.tensor_model_parallel_size * self.data_parallel_size), (
-                "expert_parallel_size must be equal to tensor_model_parallel_size * data_parallel_size"
+            ranks_per_dp = self.tensor_model_parallel_size * self.prefill_context_parallel_size
+            assert self.expert_parallel_size == ranks_per_dp * self.data_parallel_size, (
+                "expert_parallel_size must equal tensor_model_parallel_size * prefill_context_parallel_size"
+                " * data_parallel_size"
             )
 
         if self.moe_tensor_parallel_size is not None and self.moe_tensor_parallel_size > 1:
@@ -338,6 +346,8 @@ class RolloutConfig(BaseConfig):
                 DisaggregationConfig(**OmegaConf.to_container(self.disaggregation, resolve=True)),
             )
 
+        if self.prefill_context_parallel_size > 1 and self.disaggregation.enabled:
+            raise ValueError("prefill context parallelism requires a non-disaggregated vLLM rollout")
         if self.disaggregation.enabled and self.name not in ("sglang", "vllm"):
             raise ValueError(
                 f"rollout.disaggregation.enabled=True requires rollout.name in ('sglang', 'vllm'); got {self.name!r}."

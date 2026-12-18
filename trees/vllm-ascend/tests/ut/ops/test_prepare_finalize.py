@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import torch
@@ -54,6 +55,54 @@ class TestPrepareAndFinalize(unittest.TestCase):
         config_context = set_current_vllm_config(mock_vllm_config)
         config_context.__enter__()
         self.addCleanup(config_context.__exit__, None, None, None)
+
+    def test_dsv41_dp_router_ids_reuse_only_the_same_forward_and_tensor(self):
+        self.moe_config.dp_size = 8
+        layer = PrepareAndFinalizeWithAllGather(self.moe_config)
+        layer.num_tokens = 2
+        mesh = SimpleNamespace(max_tokens_across_dp=4)
+        context = SimpleNamespace(additional_kwargs={})
+        ids = torch.tensor([1, 129264], dtype=torch.int32)
+
+        module = "vllm_ascend.ops.fused_moe.prepare_finalize"
+        with (
+            patch(f"{module}._EXTRA_CTX", mesh),
+            patch(f"{module}.is_forward_context_available", return_value=True),
+            patch(f"{module}.get_forward_context", return_value=context) as get_context,
+            patch.object(layer, "_use_ep_sequence_parallel", return_value=False),
+            patch.object(layer, "all_gather_input_ids", side_effect=lambda value: value.repeat(8)) as gather,
+        ):
+            first = layer.all_gather_dsv41_input_ids(ids)
+            self.assertEqual(first.dtype, torch.int64)
+            self.assertIs(layer.all_gather_dsv41_input_ids(ids), first)
+            self.assertEqual(gather.call_count, 1)
+            layer.all_gather_dsv41_input_ids(ids.clone())
+            self.assertEqual(gather.call_count, 2)
+            get_context.return_value = SimpleNamespace(additional_kwargs={})
+            layer.all_gather_dsv41_input_ids(ids)
+            layer.all_gather_dsv41_input_ids(ids)
+            self.assertEqual(gather.call_count, 3)
+            mesh.max_tokens_across_dp = 8
+            layer.all_gather_dsv41_input_ids(ids)
+            self.assertEqual(gather.call_count, 4)
+
+    def test_dsv41_packed_dp_moe_inputs_preserve_storage_words_and_rank_order(self):
+        self.moe_config.dp_size = 2
+        layer = PrepareAndFinalizeWithAllGather(self.moe_config)
+        hidden = torch.tensor([[32, -32768, 32704, -2], [1, 2, 3, 4]], dtype=torch.int16)
+        logits = torch.tensor([[0x7FC00001, -2147483648], [0x3F800000, 0x3F000000]], dtype=torch.int32)
+        peer_hidden = torch.flip(hidden, [0])
+        peer_logits = torch.flip(logits, [0])
+        peer_packet = torch.cat((peer_hidden.view(torch.int32), peer_logits), dim=-1)
+        group = self.moe_config.dp_group
+        group.all_gather.side_effect = lambda packet, dim: torch.cat((packet, peer_packet), dim=dim)
+
+        h, r = layer._all_gather_dsv41_moe_inputs(hidden.view(torch.bfloat16), logits.view(torch.float32))
+
+        self.assertEqual(group.all_gather.call_count, 1)
+        self.assertTrue(h.is_contiguous() and r.is_contiguous())
+        torch.testing.assert_close(h.view(torch.int16), torch.cat((hidden, peer_hidden)))
+        torch.testing.assert_close(r.view(torch.int32), torch.cat((logits, peer_logits)))
 
     @patch("vllm_ascend.ops.fused_moe.prepare_finalize.get_tensor_model_parallel_world_size", return_value=1)
     @patch("vllm_ascend.ops.fused_moe.prepare_finalize.get_tensor_model_parallel_rank", return_value=0)

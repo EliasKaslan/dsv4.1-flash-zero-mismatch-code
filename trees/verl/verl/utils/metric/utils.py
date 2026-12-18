@@ -61,6 +61,7 @@ def reduce_metrics(metrics: dict[str, Union["Metric", list[Any]]]) -> dict[str, 
 class AggregationType(Enum):
     MEAN = "mean"
     SUM = "sum"
+    GLOBAL_SUM = "global_sum"  # Sum over both micro-batches and DP ranks.
     MIN = "min"
     MAX = "max"
 
@@ -130,6 +131,8 @@ class Metric:
                 return np.mean(values)
             case AggregationType.SUM:
                 return np.sum(values)
+            case AggregationType.GLOBAL_SUM:
+                return np.sum(values).item()
             case AggregationType.MIN:
                 return np.min(values)
             case AggregationType.MAX:
@@ -148,6 +151,8 @@ class Metric:
         value_arrays = np.array(value_lists)  # [num_dp, num_grad_accumulation]
         aggregation = metric_lists[0].aggregation
         match aggregation:
+            case AggregationType.GLOBAL_SUM:
+                return np.sum(value_arrays).item()
             case AggregationType.SUM | AggregationType.MEAN:
                 return cls._aggregate(
                     values=np.mean(value_arrays, axis=0), aggregation=aggregation

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import torch
+from transformers.utils import ModelOutput
 import torch.nn.functional as F
 from torch import nn
 from torch.distributed.tensor import DTensor
@@ -73,11 +74,11 @@ def _shared_attn_replay_isolation(module):
 
 
 @dataclass
-class DeepseekV41CausalLMOutput:
-    """Minimal Transformers-like output consumed by :class:`BaseTrainer`."""
+class DeepseekV41CausalLMOutput(ModelOutput):
+    """PyTree-aware causal output so FSDP can attach pre-backward hooks."""
 
-    loss: torch.Tensor | None
-    logits: torch.Tensor | None
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
     hidden_states: tuple[torch.Tensor, ...] | None = None
     # [1119 6k colocate] Chunked-log-prob mode: per-token values instead of logits.
     log_probs: torch.Tensor | None = None
@@ -254,6 +255,7 @@ class DeepseekV41ForCausalLMAdapter(nn.Module):
         actual_seq_len: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
         logprob_targets: torch.LongTensor | None = None,
+        aligned_score_fn=None,
         logprob_chunk_size: int = 512,
         logprob_need_entropy: bool = False,
         logprob_temperature: torch.Tensor | None = None,
@@ -364,9 +366,17 @@ class DeepseekV41ForCausalLMAdapter(nn.Module):
                 cu_seqlens=cu_seqlens,
                 engram_hashes=engram_hashes,
                 cp_group=cp_group,
+                cp_valid_lengths=tuple(full_mask.sum(dim=1).tolist()) if cp_group is not None and self.model_args.align_rollout_numerics else None,
             )
         if indexer_terms:
             reference_model.shared_attn.publish("indexer_inputs", None)
+        if aligned_score_fn is not None:
+            if labels is not None or logprob_targets is not None or cp_group is None or tnd is not None:
+                raise ValueError("Local V2 scoring requires BSND CP and a single scoring path")
+            if os.environ.get("MY_ENV_DSV41_CP_GATHER_OUTPUT", "0") == "1":
+                raise ValueError("Local V2 scoring requires ungathered CP hidden states")
+            scores = self.model.head(hidden_states, aligned_score_fn=aligned_score_fn)
+            return DeepseekV41CausalLMOutput(log_probs=scores, hidden_states=collected_hidden_states)
         if logprob_targets is not None:
             # [1119 6k colocate] verl RL head path: reduce the vocabulary chunk by chunk
             # instead of materialising the dense [B, S, vocab] fp32 logits (3.1 GiB at
@@ -632,6 +642,7 @@ def build_deepseek_v41_model(
     indexer_loss_coeff: float = 0.0,
     use_fused_compressor: bool = False,
     ops: dict[str, Backend | None] | None = None,
+    align_rollout_numerics: bool = False,
     use_fused_clipped_swiglu: bool = False,
     use_triton_inplace_rope: bool = False,
     use_deepgemm_wo_a: bool = False,
@@ -678,6 +689,7 @@ def build_deepseek_v41_model(
         indexer_loss_coeff=indexer_loss_coeff,
         use_fused_compressor=use_fused_compressor,
         ops=dict(selected_ops),
+        align_rollout_numerics=align_rollout_numerics,
         use_fused_clipped_swiglu=use_fused_clipped_swiglu,
         use_triton_inplace_rope=use_triton_inplace_rope,
         use_deepgemm_wo_a=use_deepgemm_wo_a,
@@ -878,7 +890,7 @@ def initialize_deepseek_v41_model(
 
 
 def prepare_deepseek_v41_model_for_fsdp(
-    model: nn.Module, *, device: torch.device, parameter_dtype: torch.dtype
+    model: nn.Module, *, device: torch.device, parameter_dtype: torch.dtype, preserve_fp32_parameters: bool = False
 ) -> nn.Module:
     """Defer parameter storage until EP/FSDP has selected each rank's shards.
 
@@ -894,7 +906,7 @@ def prepare_deepseek_v41_model_for_fsdp(
             parameter_id = id(parameter)
             if parameter_id not in meta_parameters:
                 meta_parameters[parameter_id] = nn.Parameter(
-                    torch.empty_like(parameter, device="meta", dtype=parameter_dtype),
+                    torch.empty_like(parameter, device="meta", dtype=parameter.dtype if preserve_fp32_parameters and parameter.dtype == torch.float32 else parameter_dtype),
                     requires_grad=parameter.requires_grad,
                 )
             module.register_parameter(name, meta_parameters[parameter_id])

@@ -13,6 +13,8 @@
 # limitations under the License.
 
 
+import time
+
 import torch
 from tensordict import TensorDict
 
@@ -84,6 +86,14 @@ def ppo_loss(config: ActorConfig, model_output, data: TensorDict, dp_group=None)
 
     # select fields and convert to padded tensor
     fields = ["response_mask", "old_log_probs", "advantages"]
+    audit_enabled = config.policy_loss.get("train_rollout_logprob_audit", False)
+    if audit_enabled:
+        fields.append("rollout_log_probs")
+        audit_step = tu.get_non_tensor_data(data, "train_rollout_audit_step", None)
+        if audit_step is None:
+            raise ValueError("Train/rollout audit requires the trainer's policy-step metadata")
+        audit_input_ids = data.get("input_ids")
+        write_audit = tu.get_non_tensor_data(data=data, key="dsv41_write_raw_audit", default=True)
     if "rollout_is_weights" in data:
         fields.append("rollout_is_weights")
     if "ref_log_prob" in data:
@@ -91,6 +101,24 @@ def ppo_loss(config: ActorConfig, model_output, data: TensorDict, dp_group=None)
     data = data.select(*fields).to_padded_tensor()
 
     response_mask = data["response_mask"].to(bool)
+    if audit_enabled:
+        from verl.utils.debug.train_rollout_consistency import audit_train_rollout_logprobs
+
+        audit_started = time.perf_counter()
+        audit_metrics = audit_train_rollout_logprobs(
+            log_prob,
+            data["rollout_log_probs"],
+            response_mask,
+            step=audit_step,
+            strict=config.policy_loss.get("train_rollout_logprob_strict", False),
+            dump_dir=config.policy_loss.get("train_rollout_logprob_dump_dir") if write_audit else None,
+            dp_group=dp_group,
+            input_ids=audit_input_ids,
+        )
+        audit_metrics["audit_wall_s_max"] = time.perf_counter() - audit_started
+        for name, value in audit_metrics.items():
+            aggregation = AggregationType.MAX if name.endswith("max") else AggregationType.GLOBAL_SUM
+            metrics[f"train_rollout/{name}"] = Metric(value=value, aggregation=aggregation)
     # compute policy loss
     old_log_prob = data["old_log_probs"]
     advantages = data["advantages"]

@@ -257,7 +257,9 @@ def chunkmoe_experts_forward_fn(
         for offset, meta in enumerate(pair_metadata):
             hs, indices, _ = tensors[3 * offset : 3 * offset + 3]
             # Empty fused permutations are unsupported on some devices.
-            mode = fused and hs.shape[0] > 0 and sum(meta.output_splits) > 0
+            # Sending and receiving can be empty independently. Preserve the source
+            # weighted combine precision even if this rank owns no routed rows.
+            mode = fused and hs.shape[0] > 0
             local, inverse = permute(hs, indices.to(torch.int32), use_eager=not mode)
             pending, received = _A2AStart.apply(local, ep_group, meta.output_splits, meta.input_splits)
             dispatched.append((pending, received))
@@ -277,19 +279,20 @@ def chunkmoe_experts_forward_fn(
                 meta.input_splits,
             )
             local_ids = torch.repeat_interleave(expert_ids_per_ep_rank, meta.tokens_per_rank.reshape(-1))
-            local, inverse = permute(received, local_ids, use_eager=not modes[offset])
+            owner_fused = fused and received.shape[0] > 0
+            local, inverse = permute(received, local_ids, use_eager=not owner_fused)
             local = experts_computation(
                 local,
                 meta.tokens_per_expert,
                 *weights,
-                modes[offset],
+                owner_fused,
                 act_fn=act_fn,
                 act_limit=act_limit,
                 act_alpha=act_alpha,
                 quant_config=quant_config,
                 weight_owner=expert_module,
             )
-            local = unpermute(local, inverse, use_eager=not modes[offset])
+            local = unpermute(local, inverse, use_eager=not owner_fused)
             pending, returned = _A2AStart.apply(local, ep_group, meta.input_splits, meta.output_splits)
             combined.append((pending, local, returned))
 

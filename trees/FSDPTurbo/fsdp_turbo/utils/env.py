@@ -14,6 +14,7 @@
 """Centralized environment access used by distributed startup and feature flags."""
 
 import os
+from functools import lru_cache
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 
@@ -43,3 +44,30 @@ def env_flag(name: str, default: bool = False) -> bool:
 
 
 __all__ = ["env_flag", "get_local_rank", "sparse_flash_mla_validation_enabled"]
+
+
+@lru_cache(maxsize=None)
+def mhc_batch_invariant() -> bool:
+    """Use fixed 128-row CANN MHC launches when explicitly requested."""
+    value = os.getenv("FSDP_TURBO_MHC_BATCH_INVARIANT", "0")
+    if value not in ("0", "1"):
+        raise ValueError("FSDP_TURBO_MHC_BATCH_INVARIANT must be 0 or 1")
+    return value == "1"
+
+
+@lru_cache(maxsize=None)
+def vision_batch_invariant() -> bool:
+    """Select the shared BI inference attention forward for a frozen vision tower."""
+    value = os.getenv("FSDP_TURBO_VISION_BATCH_INVARIANT", "0")
+    if value not in ("0", "1"):
+        raise ValueError("FSDP_TURBO_VISION_BATCH_INVARIANT must be 0 or 1")
+    return value == "1"
+
+
+@lru_cache(maxsize=None)
+def grad_pin_max_shard_bytes() -> int:
+    """Return the largest CPU-offloaded gradient shard eligible for asynchronous copy."""
+    mib = int(os.getenv("FSDP_TURBO_GRAD_PIN_MAX_SHARD_MIB", "0"))
+    if mib < 0:
+        raise ValueError("FSDP_TURBO_GRAD_PIN_MAX_SHARD_MIB must be nonnegative")
+    return mib * 2**20

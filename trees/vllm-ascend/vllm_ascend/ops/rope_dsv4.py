@@ -9,6 +9,8 @@ import torch_npu
 from vllm.config import VllmConfig
 from vllm.platforms import current_platform
 
+import vllm_ascend.envs as ascend_envs
+
 
 class RopeGlobalState:
     def __init__(self):
@@ -254,7 +256,8 @@ class ComplexExpRotaryEmbedding(nn.Module):
         apply_yarn_scaling = extra_kwargs.get("apply_yarn_scaling", True)
         config_key = (
             f"rotary_dim{rotary_dim}_max_position_embeddings{max_position_embeddings}_"
-            f"original_seq_len{original_seq_len}_apply_yarn{apply_yarn_scaling}_base{base}_scaling_factor{scaling_factor}_"
+            f"original_seq_len{original_seq_len}_apply_yarn{apply_yarn_scaling}_base{base}_"
+            f"scaling_factor{scaling_factor}_"
             f"beta_fast{beta_fast}_beta_slow{beta_slow}"
         )
         _ROPE_STATE.layer_info[layername] = (config_key, rope_groups)
@@ -286,6 +289,29 @@ class ComplexExpRotaryEmbedding(nn.Module):
             cos = cos.to(current_platform.device_type)
             sin = sin.to(current_platform.device_type)
 
+            if ascend_envs.VLLM_ASCEND_DSV41_TRAINING_ROPE:
+                # Use training's CPU complex table and YaRN division order.
+                native_freq = 1.0 / (
+                    base ** (torch.arange(0, rotary_dim, 2, dtype=torch.float32, device="cpu") / rotary_dim)
+                )
+                if apply_yarn_scaling and original_seq_len > 0:
+
+                    def corrected_dim(rotations):
+                        return (
+                            rotary_dim * math.log(original_seq_len / (rotations * 2 * math.pi)) / (2 * math.log(base))
+                        )
+
+                    low = max(math.floor(corrected_dim(beta_fast)), 0)
+                    high = min(math.ceil(corrected_dim(beta_slow)), rotary_dim - 1)
+                    ramp = (
+                        (torch.arange(rotary_dim // 2, dtype=torch.float32, device="cpu") - low) / max(high - low, 1e-3)
+                    ).clamp(0, 1)
+                    smooth = 1 - ramp
+                    native_freq = native_freq / scaling_factor * (1 - smooth) + native_freq * smooth
+                angles = torch.outer(torch.arange(max_position_embeddings * scaling_factor, device="cpu"), native_freq)
+                coeff = torch.polar(torch.ones_like(angles), angles)
+                cos = coeff.real.repeat_interleave(2, dim=-1).to(current_platform.device_type)
+                sin = coeff.imag.repeat_interleave(2, dim=-1).to(current_platform.device_type)
             _ROPE_STATE.full_rope_cache[config_key] = (cos.unsqueeze(1).unsqueeze(1), sin.unsqueeze(1).unsqueeze(1))
 
         # The DSA RoPE tables are built while the sleep-mode weights mem-pool is

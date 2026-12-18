@@ -15,6 +15,8 @@
 # This file is a part of the vllm-ascend project.
 
 
+import os
+
 import torch
 import torch_npu
 from vllm.model_executor.layers.fused_moe.activation import MoEActivation
@@ -110,7 +112,33 @@ def _unified_apply_activation(
         gate, up = hidden_states.chunk(2, dim=-1)
         hidden_states = torch.nn.functional.gelu(gate, approximate="tanh") * up
     else:
-        if mlp_compute_input.swiglu_limit > 0:
+        counts = mlp_compute_input.group_list
+        if (
+            os.getenv("VLLM_ASCEND_DSV41_ROUTE_TILES") == "1"
+            and mlp_compute_input.swiglu_limit == 10.0
+            and not mlp_compute_input.quant.is_quant and mlp_compute_input.lora_context is None
+            and mlp_compute_input.group_list_type == 1 and isinstance(counts, torch.Tensor)
+            and counts.shape == (8,) and counts.dtype == torch.int64 and counts.is_contiguous()
+            and hidden_states.device.type == "npu" and counts.device == hidden_states.device
+            and hidden_states.ndim == 2 and hidden_states.shape[1] == 4608
+            and 0 < hidden_states.shape[0] <= 768 and hidden_states.dtype == torch.bfloat16
+            and hidden_states.is_contiguous() and not hidden_states.requires_grad
+        ):
+            from vllm_ascend.ops.triton.dsv41_route_tiles import live_clip
+            from vllm_ascend.ops.triton.dsv41_small_moe import mark
+
+            # The 96-sequence graph reserves 576 rows. Only the packed live
+            # prefix feeds GMM2. On this tested shape the fused op reproduces
+            # Q for every finite BF16 gate/up pair. Positive zero as bias
+            # changes the sign of an up value of -0, so keep negative zero.
+            if hidden_states.shape[0] == 576 and hasattr(torch_npu, "npu_clipped_swiglu"):
+                mark("clipped-swiglu-576", hidden_states.shape[0])
+                return torch_npu.npu_clipped_swiglu(
+                    hidden_states, interleaved=False, alpha=1.0, limit=10.0, bias=-0.0
+                )
+            mark("live-clip", hidden_states.shape[0])
+            live_clip(hidden_states, counts)
+        elif mlp_compute_input.swiglu_limit > 0:
             gate, up = hidden_states.chunk(2, dim=-1)
             gate.clamp_(max=mlp_compute_input.swiglu_limit)
             up.clamp_(min=-mlp_compute_input.swiglu_limit, max=mlp_compute_input.swiglu_limit)

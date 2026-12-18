@@ -159,6 +159,8 @@ class LLMServerClient:
             )
             global_steps = output.extra_fields.get("global_steps")
             output.extra_fields.setdefault("min_global_steps", global_steps)
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT")=="1" and output.token_ids:
+                output.extra_fields["dsv41_parts"]=[(global_steps,len(output.token_ids))]
             output.extra_fields.setdefault("max_global_steps", global_steps)
             return output
         finally:
@@ -278,6 +280,7 @@ class FullyAsyncLLMServerClient(LLMServerClient):
             log_probs=[],
             num_preempted=0,
         )
+        parts = []
         min_global_steps, max_global_steps = None, None
         # Prefix-cache hits are reported per prefill. The base client returns the
         # server's TokenOutput directly (so sync mode surfaces num_cached_tokens),
@@ -322,6 +325,8 @@ class FullyAsyncLLMServerClient(LLMServerClient):
 
             # update model weights version
             global_steps = output.extra_fields.get("global_steps", None)
+            if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1" and output.token_ids:
+                parts.append((global_steps, len(output.token_ids)))
             if min_global_steps is None:
                 min_global_steps = global_steps
             max_global_steps = global_steps
@@ -345,6 +350,8 @@ class FullyAsyncLLMServerClient(LLMServerClient):
             await asyncio.sleep(1)
 
         final_output.extra_fields["global_steps"] = global_steps
+        if os.environ.get("VERL_DSV41_ASYNC_AUDIT") == "1":
+            final_output.extra_fields["dsv41_parts"] = parts
         final_output.extra_fields["min_global_steps"] = min_global_steps
         final_output.extra_fields["max_global_steps"] = max_global_steps
         final_output.extra_fields["num_cached_tokens"] = num_cached_tokens
@@ -416,6 +423,7 @@ class LLMServerManager:
             start_rank = self.start_rank
         rollout_world_size = (
             self.rollout_config.tensor_model_parallel_size
+            * getattr(self.rollout_config, "prefill_context_parallel_size", 1)
             * self.rollout_config.data_parallel_size
             * self.rollout_config.pipeline_model_parallel_size
         )

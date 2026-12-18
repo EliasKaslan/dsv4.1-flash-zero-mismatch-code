@@ -80,7 +80,8 @@ def _project_chunk(
         and weight.dtype != compute_dtype
         and weight.shape[0] > vocab_chunk
     ):
-        from fsdp_turbo.ops.hf32_linear import hf32_linear
+        if use_hf32:
+            from fsdp_turbo.ops.hf32_linear import hf32_linear
 
         parts = []
         for v0 in range(0, weight.shape[0], vocab_chunk):

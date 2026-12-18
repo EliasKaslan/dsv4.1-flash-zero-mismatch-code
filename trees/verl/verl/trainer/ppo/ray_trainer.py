@@ -776,6 +776,12 @@ class RayPPOTrainer:
         1. Ray resource pools from configuration
         2. Worker groups for each role (actor, critic, etc.)
         """
+        rollout_corr_config = self.config.algorithm.get("rollout_correction", None)
+        if rollout_corr_config and rollout_corr_config.get("bypass_mode", False):
+            from verl.trainer.ppo.rollout_corr_helper import configure_bypass_policy_loss
+
+            configure_bypass_policy_loss(self.config.actor_rollout_ref.actor.policy_loss, rollout_corr_config)
+
         self.resource_pool_manager.create_resource_pool()
 
         self.resource_pool_to_cls = {pool: {} for pool in self.resource_pool_manager.resource_pool_dict.values()}
@@ -1325,6 +1331,14 @@ class RayPPOTrainer:
         return old_log_prob, old_log_prob_mfu
 
     def _update_actor(self, batch: DataProto) -> DataProto:
+        if os.environ.get("VERL_DSV41_DAPO_AUDIT"):
+            from audit import record_rollout_batch
+
+            record_rollout_batch(batch, self.global_steps)
+        elif os.environ.get("VERL_DSV41_FIXED_CATALOG"):
+            from verl.utils.debug.dsv41_fixed_run import record_rollout_batch
+
+            record_rollout_batch(batch, self.global_steps)
         rollout_config = self.config.actor_rollout_ref.rollout
         batch.meta_info["multi_turn"] = rollout_config.multi_turn.enable
         # TODO: Make "temperature" single source of truth from generation.
@@ -1352,6 +1366,13 @@ class RayPPOTrainer:
         ppo_mini_batch_size = self.config.actor_rollout_ref.actor.ppo_mini_batch_size
         ppo_mini_batch_size = ppo_mini_batch_size * self.config.actor_rollout_ref.rollout.n
         ppo_epochs = self.config.actor_rollout_ref.actor.ppo_epochs
+        if self.config.actor_rollout_ref.actor.policy_loss.get("train_rollout_logprob_audit", False):
+            if ppo_epochs != 1 or ppo_mini_batch_size != len(batch):
+                raise ValueError(
+                    "Independent train/rollout audit requires one optimizer update per rollout batch: "
+                    "use ppo_epochs=1 and ppo_mini_batch_size=train_batch_size."
+                )
+            tu.assign_non_tensor(batch_td, train_rollout_audit_step=self.global_steps)
         seed = self.config.actor_rollout_ref.actor.data_loader_seed
         shuffle = self.config.actor_rollout_ref.actor.shuffle
         tu.assign_non_tensor(
@@ -1689,6 +1710,17 @@ class RayPPOTrainer:
                         with marked_timer("update_actor", timing_raw, color="red"):
                             actor_output = self._update_actor(batch)
 
+                        actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
+                        if self.config.actor_rollout_ref.actor.policy_loss.get("train_rollout_logprob_audit", False):
+                            audited_tokens = actor_output_metrics["actor/train_rollout/valid_tokens"]
+                            expected_tokens = int(batch.batch["response_mask"].sum().item())
+                            if audited_tokens != expected_tokens or expected_tokens == 0:
+                                raise ValueError(f"Incomplete train/rollout audit: {audited_tokens=} {expected_tokens=}")
+                            actor_output_metrics["actor/train_rollout/logpdiff_mean"] = (
+                                actor_output_metrics["actor/train_rollout/logpdiff_abs_sum"] / audited_tokens
+                            )
+                        metrics.update(actor_output_metrics)
+
                         # Check if the ESI (Elastic Server Instance)/training plan is close to expiration.
                         esi_close_to_expiration = should_save_ckpt_esi(
                             max_steps_duration=self.max_steps_duration,
@@ -1714,9 +1746,6 @@ class RayPPOTrainer:
                         # update weights from trainer to rollout
                         with marked_timer("update_weights", timing_raw, color="red"):
                             self.checkpoint_manager.update_weights(self.global_steps)
-
-                        actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
-                        metrics.update(actor_output_metrics)
 
                     # Log rollout generations if enabled
                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)

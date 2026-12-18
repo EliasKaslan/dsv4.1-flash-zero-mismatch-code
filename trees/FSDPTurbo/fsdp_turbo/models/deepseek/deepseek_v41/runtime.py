@@ -37,6 +37,7 @@ class ContextParallelAttentionState(NamedTuple):
     topk_idxs: torch.Tensor | None = None
     candidates: torch.Tensor | tuple[torch.Tensor, torch.Tensor] | None = None
     indexer_inputs: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+    valid_lengths: tuple[int, ...] | None = None
 
 
 _SLOTS = (
