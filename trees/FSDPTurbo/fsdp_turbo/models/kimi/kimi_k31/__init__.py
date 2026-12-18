@@ -1,0 +1,32 @@
+# Copyright 2026 Huawei Technologies Co., Ltd.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+def register_kimi_k31() -> None:
+    """Register Kimi-K31 DSA without changing Kimi-K3 registry mappings.
+
+    Imports stay lazy so accelerator setup can precede modeling. The composite
+    config constructs its local text config directly; registering the shared
+    ``kimi_linear`` key would overwrite the original model's mapping.
+    """
+    from transformers import AutoConfig, AutoModel
+
+    from .configuration_kimi_k31 import KimiK31Config
+    from .dsa import KimiK31ForConditionalGeneration
+
+    AutoConfig.register(KimiK31Config.model_type, KimiK31Config, exist_ok=True)
+    AutoModel.register(KimiK31Config, KimiK31ForConditionalGeneration, exist_ok=True)
+
+
+__all__ = ['register_kimi_k31']

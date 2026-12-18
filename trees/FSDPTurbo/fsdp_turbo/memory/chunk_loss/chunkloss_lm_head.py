@@ -1,0 +1,66 @@
+# Copyright 2026 Huawei Technologies Co., Ltd.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+import types
+
+import torch
+from torch.distributed.tensor import DTensor
+from fsdp_turbo.utils.str_match import module_name_match
+
+
+def get_chunkloss_forward_fn():
+    def chunkloss_forward(self, hidden_states: torch.Tensor, loss_func: callable, labels=None):
+        # Handle distributed tensor (DTensor) weights and biases by converting to local tensors.
+        if isinstance(self.weight, DTensor):
+            w = self.weight.to_local()
+            if self.bias is not None:
+                if not isinstance(self.bias, DTensor):
+                    raise TypeError(
+                        f"Expected bias to be a DTensor when weight is a DTensor, "
+                        f"but got bias of type {type(self.bias)}."
+                    )
+                b = self.bias.to_local()
+            else:
+                b = None
+        else:
+            w = self.weight
+            b = self.bias
+
+        loss = loss_func(hidden_states, w, b, labels)
+        return loss
+
+    return chunkloss_forward
+
+
+def apply_chunkloss_module(module):
+    chunkloss_forward = get_chunkloss_forward_fn()
+    module.forward = types.MethodType(chunkloss_forward, module)
+
+
+def get_chunkloss_module(modules, plan):
+    matched_modules = []
+    for name, module in modules.named_modules():
+        if module_name_match(plan.apply_module, name):
+            matched_modules.append(module)
+    if len(matched_modules) == 0:
+        raise RuntimeError(f'[CHUNKLOSS] No module named {plan}.')
+    elif len(matched_modules) > 1:
+        raise RuntimeError(f'[CHUNKLOSS] gets more than one module named {plan}.')
+    chunkloss_module = matched_modules[0]
+
+    if not isinstance(chunkloss_module, torch.nn.Linear):
+        raise ValueError(
+            f"Chunk loss configuration error for module '{chunkloss_module}': "
+            f"expected torch.nn.Linear, got {repr(type(chunkloss_module))}. "
+        )
+    return chunkloss_module

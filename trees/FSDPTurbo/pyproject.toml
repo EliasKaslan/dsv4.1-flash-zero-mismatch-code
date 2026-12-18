@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fsdp-turbo"
+version = "0.1.0"
+description = "A high-performance and easy-to-use distributed training acceleration library"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [
+    {name = "Huawei Technologies Co., Ltd."},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.7.0",
+    "torchvision",
+    "pyyaml>=6.0",
+    "transformers>=5.16.0,<=5.22.2",
+    "safetensors>=0.4.0",
+    "datasets>=2.14.0",
+    "pillow>=9.0.0",
+    "tiktoken",
+    "triton>=3.5.0",
+    "triton_ascend>=3.2.2",
+    "fla-core",
+    "flash-linear-attention",
+    "torchao>=0.18.0",
+]
+
+[project.optional-dependencies]
+npu = ["torch_npu", "torchao_npu"]
+gpu = ["transformer-engine"]
+
+[project.urls]
+Homepage = "https://gitcode.com/Ascend/FSDPTurbo"
+
+[tool.setuptools.packages.find]
+include = ["fsdp_turbo", "fsdp_turbo.*"]

@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.so
+*.o
+*.whl
+*.safetensors
+*.parquet
+*.log
+/runs/
+*/**/_cann_ops_custom/
+/trees/vllm-ascend/csrc/third_party/catlass/
